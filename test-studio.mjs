@@ -1,0 +1,143 @@
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {mkdtemp,rm,readFile,readdir} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {setTimeout as sleep} from 'node:timers/promises';
+import {run} from './studio.mjs';
+import {connect} from './chrome.mjs';
+import {validate,play} from './scenario.mjs';
+
+const step={action:'click',page:47,kind:'button:submit',selector:'#save',label:'OK',delay:0,timeout:150};
+const data={version:1,name:'Demo',steps:[step]};
+assert.throws(()=>validate({...data,steps:[{...step,action:'script'}]}));
+assert.throws(()=>validate({...data,steps:[{...step,delay:-1}]}));
+const controller=new AbortController();
+const absent={call:async()=>({result:{value:false}})};
+await assert.rejects(play(absent,'',data,{},controller.signal,()=>{}),/не готов/);
+controller.abort();
+await assert.rejects(play(absent,'',data,{},controller.signal,()=>{}),{name:'AbortError'});
+
+const folder=await mkdtemp(join(tmpdir(),'rm-test-'));
+let visits=0;
+const server=createServer((req,res)=>{
+    res.setHeader('Content-Type','text/html; charset=utf-8');
+    res.end(req.url==='/finish'?'<b id="done">Готово</b>':`
+        <input id="pwd" type="password"><input id="repeatPwd" type="password">
+        <input id="wifiPwd" type="password"><input id="switcher" type="checkbox">
+        <select id="mode"><option>A</option><option>B</option></select>
+        <button id="save" disabled>Далее</button>
+        <script>
+        const replay=${req.url==='/' && ++visits>1};
+        if(localStorage.getItem('once')) throw Error('Reused browser context');
+        if(replay) switcher.checked=true;
+        switcher.onchange=()=>{if(replay) document.title="changed"};
+        setTimeout(()=>save.disabled=false,450);
+        save.onclick=()=>{
+            if(pwd.value===(replay?(${visits===3}?'wifi-test':'new-secret'):'test-secret') && repeatPwd.value===pwd.value &&
+                wifiPwd.value==='wifi-test' && switcher.checked &&
+                mode.selectedIndex===1 && document.title!=='changed') {
+                localStorage.setItem('once','yes');
+                location.href='/finish';
+            }
+        }
+        </script>`);
+});
+await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+const fixture='http://127.0.0.1:'+server.address().port;
+async function wait(fn) {
+    for(let i=0;i<80;i++) {
+        const result=await fn();
+        if(result) return result;
+        await sleep(100);
+    }
+    throw Error('Test timed out: '+fn);
+}
+async function evaluate(client,expression) {
+    const result=await client.call('Runtime.evaluate',{expression,returnByValue:true});
+    if(result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description || expression);
+    return result.result.value;
+}
+async function test(ui,targets) {
+    const exec=expr=>evaluate(ui,expr);
+    let page;
+    try {
+        await wait(()=>exec("!!window.exchange && !$('refresh').disabled"));
+        assert.equal(await exec("$('ip').value"),'192.168.1.1');
+        await exec("$('refresh').click()");
+        await wait(()=>exec("!$('refresh').disabled"));
+        assert.equal(await exec("$('ip').value"),'192.168.10.1');
+        await exec("$('new').click(); $('name').value='Demo'; $('record').click()");
+        const tab=await wait(async()=> (await targets()).find(t=>t.url===fixture+'/'));
+        page=await connect(tab.webSocketDebuggerUrl);
+        const click=async(selector,modifiers=0)=>{
+            const point=await evaluate(page,`(()=>{const r=document.querySelector('${selector}').getBoundingClientRect();return {x:r.x+5,y:r.y+5}})()`);
+            for(const type of ['mousePressed','mouseReleased'])
+                await page.call('Input.dispatchMouseEvent',{...point,type,button:'left',clickCount:1,modifiers});
+        };
+        await click('#pwd');
+        await page.call('Input.insertText',{text:'test-secret'});
+        await click('#repeatPwd');
+        await page.call('Input.insertText',{text:'test-secret'});
+        await click('#wifiPwd');
+        await page.call('Input.insertText',{text:'wifi-test'});
+        await click('#switcher');
+        await evaluate(page,'mode.focus()');
+        for(const type of ['keyDown','keyUp'])
+            await page.call('Input.dispatchKeyEvent',{type,key:'ArrowDown',code:'ArrowDown',windowsVirtualKeyCode:40});
+        await wait(()=>evaluate(page,'!save.disabled'));
+        await click('#save');
+        await wait(()=>evaluate(page,'!!document.getElementById("done")'));
+        await click('#done',1);
+        await wait(()=>exec('steps.length===7'));
+        await exec("$('stop').click()");
+        await wait(()=>exec("mode==='edit'"));
+        assert.deepEqual(await exec('steps.slice(0,3).map(s=>s.field)'),['ADMIN_PASSWORD','ADMIN_PASSWORD','WIFI_PASSWORD']);
+        await exec("const role=document.querySelector('#steps select');role.value='WIFI_PASSWORD';role.onchange()");
+        assert.equal(await exec('steps[0].field'),'WIFI_PASSWORD');
+        await exec("role.value='ADMIN_PASSWORD';role.onchange()");
+        await exec("steps[0].delay=50; $('pause').click(); steps.unshift(steps.pop()); $('save').click()");
+        await wait(()=>exec("mode==='home'"));
+        const raw=await readFile(join(folder,(await readdir(folder))[0]),'utf8');
+        assert(!raw.includes('test-secret')&&!raw.includes('wifi-test'));
+        assert.deepEqual(JSON.parse(raw).steps.map(s=>s.action),['manual','fill','fill','fill','toggle','select','click','wait']);
+        assert.equal(await exec("document.querySelectorAll('#params input').length"),2);
+        await exec("$('same').click()");
+        assert(await exec("$('params').firstChild.hidden"));
+        await exec("$('same').click(); $('params').querySelector('input').value='new-secret'; $('params').querySelectorAll('input')[1].value='wifi-test'; $('play').click()");
+        await wait(()=>exec("!$('resume').hidden"));
+        await exec("$('resume').click()");
+        await wait(()=>exec("$('status').textContent.includes('проверка пройдена')"));
+        assert.equal(await exec("$('timing').children.length"),8);
+        await exec("$('same').click(); $('play').click()");
+        await wait(()=>exec("!$('resume').hidden"));
+        await exec("$('resume').click()");
+        await wait(()=>exec("$('status').textContent.includes('проверка пройдена')"));
+        await exec("$('remove').click(); $('keep').click()");
+        assert.equal((await readdir(folder)).length,1);
+        await exec("$('remove').click(); $('confirmDelete').click()");
+        await wait(()=>exec("items.length===0 && $('remove').hidden"));
+        assert.equal((await readdir(folder)).length,0);
+        console.log('Chrome: смена шлюза, запись, раздельные и общие пароли, подтверждение и отмена удаления — OK');
+    } catch(e) {
+        console.error(await exec("[$('status').textContent,mode,steps.map(s=>s.action)]").catch(()=>null));
+        throw e;
+    } finally {
+        page?.close();
+        await exec("send('setup')").catch(()=>{});
+    }
+}
+try {
+    let result;
+    const routes=[{ip:'192.168.1.1',name:'Wi-Fi',wired:false}];
+    let scans=0;
+    const gateways=()=>++scans===1?routes:[...routes,{ip:'192.168.10.1',name:'Ethernet',wired:true}];
+    await run({fixture,folder,gateways,ready:(ui,targets)=>{result=test(ui,targets).catch(e=>e);}});
+    process.exitCode=0;
+    const failure=await result;
+    if(failure) throw failure;
+    assert(result);
+} finally {
+    server.close();
+    await rm(folder,{recursive:true,force:true});
+}

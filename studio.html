@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'">
+<title>Мастер роутеров</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#182d46;font:15px/1.5 "Segoe UI",sans-serif}
+header{background:#102b46;color:white}header div,main{max-width:1060px;margin:auto;padding:22px 32px}
+header div,.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+header strong{font-size:21px;flex:1}svg{width:32px;stroke:#65e1c6;stroke-width:2.4;fill:none;stroke-linecap:round}
+section{background:white;border:1px solid #dae2ec;padding:22px;border-radius:14px;margin:16px 0}
+h2{font-size:19px;margin:0 0 12px}button,input,select{font:inherit;padding:9px 12px;color:inherit;background:white;border:1px solid #c7d3df;border-radius:8px;min-width:0}
+button{cursor:pointer;font-weight:600}button:hover{background:#eaf5fa}button.primary{color:white;background:#007969;border-color:#007969}
+.primary:hover{background:#005b51}button:disabled{opacity:.5;cursor:default}
+input:focus,button:focus-visible{outline:2px solid #18a48d}header input{width:158px;background:#214461;border-color:#587289}
+label,small,p{color:#50647b}header label{color:#c2d5e6}p{margin:8px 0}
+.grow{flex:1;min-width:175px}#status{padding:12px 16px;background:#e0edf9;border-radius:9px;white-space:pre-line}
+#status.error{background:#ffebe8;color:#982d1c}#status.ok{background:#d7f6ed;color:#065949}
+.step{display:grid;grid-template-columns:28px 1fr 94px 98px 114px;gap:8px;align-items:center;border-top:1px solid #e3eaf1;padding:12px 0}
+.step.active{background:#effaf5}.step input{width:100%;padding:6px}.step button{padding:4px 9px}
+.step small{display:block;overflow-wrap:anywhere}.step div{min-width:0}.step b{overflow-wrap:anywhere}
+#steps{margin:16px 0}.actions{position:sticky;bottom:0;background:white;padding:12px 0}
+#params label{display:flex;flex-direction:column}#params{margin-bottom:14px}
+[hidden]{display:none!important}#stop{color:#ab3026}#timing{font-size:13px}
+@media(max-width:740px){header div,main{padding:14px}section{padding:14px}.step{grid-template-columns:24px 1fr 86px 86px}.step div:last-child{grid-column:2/5}}
+header button{color:#102b46}#routes{max-width:100%}#network{margin-bottom:12px}
+#remove,#confirmDelete{color:#ab3026}.step select{max-width:100%;padding:6px}
+dialog{border:1px solid #dae2ec;border-radius:14px;color:inherit;max-width:min(460px,90vw);overflow-wrap:anywhere}
+dialog::backdrop{background:#102b4666}
+</style>
+<header><div><svg viewBox="0 0 32 32"><path d="M5 19V6M27 19V6M3 19H29V27H3ZM8 23h1m4 0h1M11 10Q16 5 21 10M14 13Q16 11 18 13"/></svg>
+<strong>Мастер роутеров</strong><label for="ip">Шлюз · HTTP</label><input id="ip" autocomplete="off">
+<button id="refresh" disabled>Обновить шлюз</button></div></header>
+<main>
+<div class="row" id="tools" hidden>
+<a id="github" target="_blank" rel="noopener">GitHub · Инструкция</a>
+<button id="update">Проверить обновления</button>
+<button id="sync">Синхронизация</button>
+<button id="disconnect" hidden>Отключить</button>
+</div>
+<p><small id="updates"></small> <small id="cloud" role="status"></small></p>
+<dialog id="connect"><h2>Синхронизация через GitHub</h2>
+<p>Установи <a href="https://cli.github.com/" target="_blank" rel="noopener">GitHub CLI</a> и выполни <code>gh auth login</code>. Нужен свой приватный репозиторий <b>router-master-scenarios</b> с README.</p>
+<p>Задай отдельный пароль шифрования от 8 символов. На остальных ноутбуках вводи тот же пароль. Windows сохранит его для твоей учётной записи.</p>
+<p>Все сценарии и их удаления будут синхронизироваться при запуске, после изменений и каждые 10 минут в меню.</p>
+<form id="pair"><p><input type="password" id="secret" required minlength="8" placeholder="Пароль синхронизации" autocomplete="new-password"></p>
+<div class="row"><button type="button" id="closePair">Отмена</button><button class="primary">Подключить</button></div></form></dialog>
+<dialog id="install"><h2>Обновление с Яндекс Диска</h2><p>Если есть новая версия, мастер проверит архив, закроет окно, сохранит резервную копию и перезапустится. Сценарии останутся на месте.</p>
+<div class="row"><button id="skipUpdate">Отмена</button><button id="getUpdate" class="primary">Проверить и установить</button></div></dialog>
+<div id="network" class="row"><select hidden id="routes" aria-label="Найденные шлюзы"></select><small id="networkInfo" role="status">Поиск шлюза…</small></div>
+<div id="status" role="status">Загрузка сценариев…</div>
+<section id="home" hidden>
+<h2>Мои роутеры</h2>
+<div class="row"><select class="grow" id="library" aria-label="Сценарий"></select><button id="remove">Удалить роутер</button><button id="new" class="primary">＋ Новый роутер</button></div>
+<dialog id="deletion"><h2>Удалить сценарий?</h2><p id="deleteText"></p><p>Настройки самого роутера не изменятся.</p>
+<div class="row"><button id="keep" autofocus>Отмена</button><button id="confirmDelete">Удалить</button></div></dialog>
+<p id="empty">Запиши настройку один раз и повторяй её на роутерах с таким же веб-интерфейсом.</p>
+</section>
+<section id="editor" hidden>
+<div class="row"><input class="grow" id="name" maxlength="80" placeholder="Название модели и сценария" aria-label="Название"><button id="record" class="primary">Начать запись</button><button id="append">Дописать шаги</button></div>
+<p id="hint">Настраивай роутер в открывшемся окне. Alt + клик добавляет проверку без нажатия. После настройки вернись сюда. При записи изменения применяются на самом роутере.</p>
+<div id="steps"></div>
+<div class="row actions"><button id="stop">Завершить запись</button><button id="pause">＋ Ручная пауза</button><button id="save" class="primary">Сохранить</button><button id="back">К списку</button></div>
+</section>
+<section id="runner" hidden>
+<h2 id="title"></h2>
+<div class="row" id="params"></div>
+<p id="shared" hidden><label><input type="checkbox" id="same"> Использовать пароль Wi-Fi для входа в настройки роутера</label></p>
+<div class="row"><button class="primary" id="play">Запустить настройку</button><button id="edit">Изменить шаги</button><button id="resume" hidden>Продолжить</button><button id="cancel" hidden>Остановить</button></div>
+<button id="reopen" hidden>Открыть шлюз заново и продолжить</button>
+<div id="timing"></div>
+</section>
+<section id="tenda" hidden><h2>Встроенные сценарии Tenda</h2>
+<div class="row"><button id="setup">Настроить Tenda</button><button id="wan">Отключить автосогласование AX12 Pro</button></div>
+<p>Ввод пароля и дальнейшие шаги откроются в консоли.</p></section>
+</main><script src="studio.js"></script>
+</html>

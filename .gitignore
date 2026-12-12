@@ -1,0 +1,10 @@
+__pycache__/
+logs/
+*.zip
+*.tmp
+node.exe
+.backup-*/
+.stage-*/
+scenarios/
+sync.config
+*.enc

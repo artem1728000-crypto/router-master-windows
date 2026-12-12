@@ -12,6 +12,79 @@ const names = {click:'Нажать',toggle:'Переключатель',select:'
 const fields = {WIFI_PASSWORD:'Пароль Wi-Fi',ADMIN_PASSWORD:'Пароль администратора',SSID:'Имя сети'};
 let items=[], steps=[], id, mode, index, elapsed;
 let connected=false, pending=false, busy=false;
+let backupText='',saving=false,request=0;
+function fileStatus(message) {
+    $('fileStatus').textContent=message;
+}
+function prepareBackup() {
+    backupText='';
+    $('saveBackup').disabled=true;
+    $('backupSummary').textContent='Подготовка файла…';
+    send('export',{request:++request,id:$('backupScope').value,log:$('includeLog').checked});
+}
+$('exportFile').onclick=()=>{
+    const options=[new Option('Все сценарии ('+items.length+')','')];
+    if(selected()) options.push(new Option('Только '+selected().name,id));
+    $('backupScope').replaceChildren(...options);
+    if(mode==='play'&&selected()) $('backupScope').value=id;
+    $('includeLog').checked=true;
+    $('backupDialog').showModal();
+    prepareBackup();
+};
+$('backupScope').onchange=$('includeLog').onchange=prepareBackup;
+$('closeBackup').onclick=()=>$('backupDialog').close();
+$('backupDialog').onclose=()=>{backupText='';};
+$('saveBackup').onclick=async()=>{
+    if(!backupText||saving) return;
+    saving=true;
+    const text=backupText;
+    const name='RouterMaster-'+new Date().toISOString().slice(0,19).replace(/:/g,'-')+'.json';
+    try {
+        let handle;
+        if(typeof window.showSaveFilePicker==='function') {
+            try {
+                handle=await window.showSaveFilePicker({suggestedName:name,types:[
+                    {description:'Копия Router Master',accept:{'application/json':['.json']}}]});
+            } catch(e) {
+                if(e.name!=='SecurityError'&&e.name!=='NotSupportedError') throw e;
+            }
+        }
+        if(handle) {
+            const stream=await handle.createWritable();
+            await stream.write(text);
+            await stream.close();
+            fileStatus('Сохранено · '+handle.name);
+        } else {
+            const link=element('a');
+            const url=URL.createObjectURL(new Blob([text],{type:'application/json'}));
+            link.href=url;
+            link.download=name;
+            link.click();
+            setTimeout(()=>URL.revokeObjectURL(url),30000);
+            fileStatus('Проверь загрузки Chrome · '+name);
+        }
+        $('backupDialog').close();
+    } catch(e) {
+        if(e.name!=='AbortError') $('backupSummary').textContent='Не удалось сохранить файл. Выбери другую папку.';
+    } finally {saving=false;}
+};
+$('importFile').onclick=()=>{ $('sourceFile').value=''; $('sourceFile').click(); };
+$('sourceFile').onchange=async()=>{
+    const file=$('sourceFile').files[0];
+    if(!file) return;
+    if(file.size>8*1024*1024) return fileStatus('Размер файла превышает 8 МБ.');
+    busyState(true);
+    fileStatus('Проверка файла…');
+    try {send('preview',{text:await file.text()});}
+    catch {busyState(false);fileStatus('Не удалось прочитать файл.');}
+};
+$('cancelRestore').onclick=()=>$('restoreDialog').close();
+$('restoreDialog').onclose=()=>{if(!busy) send('cancelRestore');};
+$('confirmRestore').onclick=()=>{
+    busyState(true);
+    $('restoreDialog').close();
+    send('restore');
+};
 function busyState(value) {
     busy=value;
     document.querySelector('main').inert=value;
@@ -27,7 +100,7 @@ function sync(password) {
 function connection(enabled) {
     connected=enabled;
     show('disconnect',enabled);
-    $('sync').textContent=enabled?'Синхронизировать':'Подключить синхронизацию';
+    $('sync').textContent=enabled?'Синхронизировать с GitHub':'Подключить GitHub (необязательно)';
 }
 setInterval(()=>{if(connected) pending=true;},600000);
 setInterval(()=>{if(connected&&pending&&mode==='home'&&!busy&&!searching&&!document.querySelector('dialog[open]')) sync();},1000);
@@ -159,6 +232,8 @@ function screen(next) {
     if(!home) resetManual();
     if((home||editing)&&pendingRoutes) updateRoutes(pendingRoutes);
     show('tools',home);
+    show('files',home||mode==='play');
+    show('importFile',home);
     show('tenda',home);
     show('runner',mode==='play'||(home && !!selected()));
     show('editor',editing||recording);
@@ -351,6 +426,39 @@ for(const action of ['resume','reopen']) $(action).onclick=()=>{
 for(const type of ['setup','wan']) $(type).onclick=()=>send(type);
 function receive(m) {
     switch(m.type) {
+        case 'backup': {
+            if(!$('backupDialog').open||m.request!==request) break;
+            backupText=m.text;
+            const data=JSON.parse(m.text);
+            $('backupSummary').textContent='Сценариев — '+data.scenarios.length+' · '+
+                (data.events.length?'Строк журнала — '+data.events.length:$('includeLog').checked?'Журнал ещё не создан':'Без журнала');
+            $('saveBackup').disabled=false;
+            break;
+        }
+        case 'backupError':
+            if(m.request&&(!$('backupDialog').open||m.request!==request)) break;
+            busyState(false);
+            if($('backupDialog').open) {
+                $('saveBackup').disabled=true;
+                $('backupSummary').textContent=m.message;
+            } else fileStatus(m.message);
+            break;
+        case 'preview':
+            busyState(false);
+            fileStatus('');
+            $('restoreSummary').textContent='Будет добавлено — '+m.names.length+'. Из них под новым именем — '+m.copies+'. Совпадений пропущено — '+m.duplicates+'.';
+            $('restoreList').replaceChildren(...m.names.map(name=>element('li',name)));
+            $('confirmRestore').disabled=!m.names.length;
+            show('syncWarning',connected);
+            $('restoreDialog').showModal();
+            break;
+        case 'restored':
+            busyState(false);
+            items=m.items;
+            id=m.id;
+            home();
+            fileStatus('Добавлено сценариев — '+m.count+'.');
+            break;
         case 'manualStatus':
             if(m.error) {status(m.message,'error');break;}
             if(m.opened) {

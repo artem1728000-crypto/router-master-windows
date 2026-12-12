@@ -41,11 +41,36 @@ dialog::backdrop{background:#102b4666}
 #timing .complete{color:#00695b;background:#edf9f6}
 #progress{width:100%;accent-color:#007969}
 #memory{margin-bottom:10px}
+#restoreList{max-height:36vh;overflow:auto;margin:12px 0;padding-left:24px}
+#backupScope{width:100%}#backupDialog,#restoreDialog{width:460px}
+#files{margin-bottom:8px}
 </style>
 <header><div><svg viewBox="0 0 32 32"><path d="M5 19V6M27 19V6M3 19H29V27H3ZM8 23h1m4 0h1M11 10Q16 5 21 10M14 13Q16 11 18 13"/></svg>
 <strong>Мастер роутеров</strong><label for="ip">Шлюз · HTTP</label><input id="ip" autocomplete="off">
 <button id="refresh" disabled>Обновить шлюз</button></div></header>
 <main>
+<div class="row" id="files" hidden>
+<button id="exportFile">Выгрузить в файл</button>
+<button id="importFile">Восстановить из файла</button>
+<input type="file" id="sourceFile" accept=".json,application/json" hidden>
+<small id="fileStatus" role="status"></small>
+</div>
+<dialog id="backupDialog">
+<h2>Выгрузить в файл</h2>
+<select id="backupScope" aria-label="Сценарии для выгрузки"></select>
+<p><label><input type="checkbox" id="includeLog" checked> Включить журнал последнего запуска</label></p>
+<p>В файл попадут шаги, задержки и названия параметров. Сохранённые пароли и значения полей останутся на этом ПК.</p>
+<p><small>JSON читается без пароля. Перед передачей проверь названия, подписи и пункты списков. Журнал относится к последнему запуску, независимо от выбранного сценария.</small></p>
+<p id="backupSummary" role="status"></p>
+<div class="row"><button id="closeBackup">Отмена</button><button class="primary" id="saveBackup" disabled>Сохранить JSON</button></div>
+</dialog>
+<dialog id="restoreDialog">
+<h2>Восстановить сценарии</h2>
+<p id="restoreSummary"></p><ol id="restoreList"></ol>
+<p>Местные записи и журнал останутся без изменений. Открывай только копии, которым доверяешь. Перед запуском проверь шаги.</p>
+<p id="syncWarning" hidden>На этом ПК включён обмен с GitHub. Новые записи попадут в следующую синхронизацию.</p>
+<div class="row"><button id="cancelRestore">Отмена</button><button class="primary" id="confirmRestore">Восстановить</button></div>
+</dialog>
 <div class="row" id="tools" hidden>
 <a id="github" target="_blank" rel="noopener">GitHub · Инструкция</a>
 <button id="update">Проверить обновления</button>

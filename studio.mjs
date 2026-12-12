@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, writeFile, rename, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, writeFile, rename, rm, open as openFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -97,12 +97,88 @@ async function save(folder, id, data) {
     return id;
 }
 
+const maxBackup=8*1024*1024;
+export async function exportBackup(scenarios,log) {
+    const entries=Array.from(scenarios,validate);
+    // Only allow the recorder's diagnostic vocabulary, never arbitrary local log lines.
+    const events=[];
+    try {
+        const text=log?await readFile(log,'utf8'):'';
+        const event=/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z (?:finished|stopped|\d+ (?:error|pause|timeout)|\d+\/\d+ (?:click|fill|wait|toggle|select|manual) (?:ok \d+ ms|(?:origin|page|loading|moving|unchanged|busy|ambiguous|missing|different|state|disabled|reset|covered|option|ready|delay|verify|repeat|refill|check|manual) pageMatch=(?:true|false|null)))$/;
+        for(const line of text.split(/\r?\n/)) {
+            if(event.test(line)||/^Router Master \d+\.\d+\.\d+ · [\dT:Z.-]+$/.test(line)) events.push(line);
+        }
+    } catch(e) {if(e.code!=='ENOENT') throw e;}
+    if(!entries.length&&!events.length) throw Error('Нет сохранённых сценариев или журнала для выгрузки.');
+    const backup={format:'RouterMaster',schema:1,version,created:new Date().toISOString(),scenarios:entries,events};
+    const text=JSON.stringify(backup,null,2);
+    if(Buffer.byteLength(text)>maxBackup||entries.length>500) throw Error('Копия слишком большая. Выгрузи один сценарий.');
+    return text;
+}
+
+export function planRestore(text,existing) {
+    if(typeof text!=='string'||Buffer.byteLength(text)>maxBackup) throw Error('Допустимый размер файла — до 8 МБ.');
+    let data;
+    try {data=JSON.parse(text.replace(/^\uFEFF/,''));}
+    catch {throw Error('Не удалось прочитать JSON. Проверь файл.');}
+    const raw=data?.format==='RouterMaster'&&data.schema===1?data.scenarios:
+        data?.version===1&&Array.isArray(data.steps)?[data]:null;
+    if(!Array.isArray(raw)||raw.length>500) throw Error('Неизвестный формат резервной копии.');
+    if(!raw.length) throw Error('В файле нет сценариев для восстановления.');
+    const known=new Map();
+    for(const item of existing) {
+        const s=validate(item);
+        if(!known.has(s.name)) known.set(s.name,new Set());
+        known.get(s.name).add(JSON.stringify(s.steps));
+    }
+    const additions=[];
+    let copies=0;
+    for(const [i,item] of raw.entries()) {
+        let s;
+        try {s=validate(item);}
+        catch {throw Error('Некорректная запись № '+(i+1)+'. Импорт отменён.');}
+        const steps=JSON.stringify(s.steps);
+        const name=s.name;
+        let n=1;
+        while(known.has(s.name)&&!known.get(s.name).has(steps)) {
+            const suffix=' (копия '+(n++)+')';
+            s.name=name.slice(0,80-suffix.length)+suffix;
+        }
+        if(known.has(s.name)) continue;
+        if(s.name!==name) copies++;
+        known.set(s.name,new Set([steps]));
+        additions.push(s);
+    }
+    return {additions,copies,duplicates:raw.length-additions.length};
+}
+
+async function restore(folder,entries) {
+    const created=new Map();
+    try {
+        for(const s of entries) {
+            // Never use file names, local IDs or credentials supplied by a backup.
+            const id=randomUUID();
+            const file=await openFile(join(folder,id+'.json'),'wx');
+            created.set(id,s);
+            try {await file.writeFile(JSON.stringify(s,null,2));}
+            finally {await file.close();}
+        }
+    } catch(e) {
+        for(const id of created.keys()) await rm(join(folder,id+'.json'),{force:true});
+        throw e;
+    }
+    for(const [id,s] of created) library.set(id,s);
+    return created.keys().next().value;
+}
+
 export async function run({folder,fixture,ready,gateways}={}) {
     const network=networkReader();
     gateways??=network.read;
     folder ??= join(process.env.LOCALAPPDATA,'RouterMaster','scenarios');
     const skipped = await load(folder);
     const config=join(folder,'sync.config');
+    const log=join(folder,fixture?'.':'..','last-run.log');
+    let preview;
     const connected=()=>existsSync(config);
     const chrome = findChrome();
     const profile = await mkdtemp(join(tmpdir(),'router-studio-'));
@@ -269,8 +345,7 @@ export async function run({folder,fixture,ready,gateways}={}) {
             const page = await client.call('Page.navigate',{url:origin+'/'});
             if (page.errorText) throw Error('Шлюз недоступен. Проверь подключение.');
             if (recording) return;
-            const log=join(folder,'..','last-run.log');
-            let logging=!fixture;
+            let logging=true;
             if(logging) {
                 try {writeFileSync(log,'Router Master '+version+' · '+new Date().toISOString()+'\n');}
                 catch {logging=false;}
@@ -280,6 +355,7 @@ export async function run({folder,fixture,ready,gateways}={}) {
                 try {appendFileSync(log,new Date().toISOString()+' '+text+'\n');}
                 catch {logging=false;}
             };
+            current.trace=trace;
             function badge(text) {
                 const expression='('+function display(host,message) {
                     if(location.origin!==host||!document.documentElement) return;
@@ -339,6 +415,28 @@ export async function run({folder,fixture,ready,gateways}={}) {
             else if (command) {
                 try {
                     switch(command.type) {
+                        case 'export':
+                            try {
+                                const entries=command.id?[library.get(command.id)]:library.values();
+                                send('backup',{request:command.request,text:await exportBackup(entries,command.log?log:null)});
+                            } catch(e) {send('backupError',{request:command.request,message:e.code?'Не удалось прочитать журнал.':e.message});}
+                            break;
+                        case 'preview':
+                            preview=null;
+                            try {
+                                preview=planRestore(command.text,library.values());
+                                send('preview',{names:preview.additions.map(s=>s.name),copies:preview.copies,duplicates:preview.duplicates});
+                            } catch(e) {send('backupError',{message:e.message});}
+                            break;
+                        case 'restore':
+                            try {
+                                if(!preview||session) throw Error();
+                                const id=await restore(folder,preview.additions);
+                                send('restored',{id,items:list(),count:preview.additions.length});
+                            } catch {send('backupError',{message:'Не удалось восстановить сценарии. Проверь доступ к папке.'});}
+                            finally {preview=null;}
+                            break;
+                        case 'cancelRestore': preview=null;break;
                         case 'reload':
                             stop();
                             send('init',{items:list(),skipped,version,repository,connected:connected(),readable});
@@ -402,7 +500,7 @@ export async function run({folder,fixture,ready,gateways}={}) {
                             break;
                         }
                         case 'record': case 'play': await open(command); break;
-                        case 'stop': stop(); send('edit'); break;
+                        case 'stop': session?.trace?.('stopped');stop(); send('edit'); break;
                         case 'resume':
                             if (session?.resume) {
                                 const current = session;

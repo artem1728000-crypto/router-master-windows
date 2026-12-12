@@ -154,7 +154,7 @@ export async function exportBackup(scenarios,log) {
     const events=[];
     try {
         const text=log?await readFile(log,'utf8'):'';
-        const event=/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z (?:finished|stopped|\d+ (?:error|pause|timeout)|\d+\/\d+ (?:click|fill|wait|toggle|select|manual) (?:ok \d+ ms|(?:origin|page|loading|moving|unchanged|busy|ambiguous|missing|different|state|disabled|reset|covered|option|ready|delay|verify|repeat|refill|check|manual) pageMatch=(?:true|false|null)))$/;
+        const event=/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z (?:finished|stopped|\d+ (?:error|pause|timeout)|\d+\/\d+ (?:click|fill|wait|toggle|select|manual) (?:ok \d+ ms|(?:origin|page|loading|moving|unchanged|busy|ambiguous|missing|different|state|disabled|reset|covered|option|ready|delay|verify|repeat|refill|check|manual|caption) pageMatch=(?:true|false|null)))$/;
         for(const line of text.split(/\r?\n/)) {
             if(event.test(line)||/^Router Master \d+\.\d+\.\d+ · [\dT:Z.-]+$/.test(line)) events.push(line);
         }
@@ -234,7 +234,7 @@ export async function run({folder,fixture,ready,gateways}={}) {
     const profile = await mkdtemp(join(tmpdir(),'router-studio-'));
     const browser = spawn(chrome,[...(fixture?['--headless=new']:[]),'--user-data-dir='+profile,'--remote-debugging-port=0',
         '--remote-debugging-address=127.0.0.1','--no-first-run','--disable-sync',
-        '--no-default-browser-check','--window-size=1040,840','--app='+dashboard],{stdio:'ignore'});
+        '--no-default-browser-check','--window-size=1200,700','--app='+dashboard],{stdio:'ignore'});
     let ui, session, control, context, manual, poll, closed = false;
     browser.once('exit',()=>{ closed = true; });
     browser.once('error',()=>{ closed = true; });
@@ -253,8 +253,8 @@ export async function run({folder,fixture,ready,gateways}={}) {
             } catch {}
         },'Chrome не запустился.');
         const targets = async () => (await fetch(endpoint+'/json/list',{signal:AbortSignal.timeout(3000)})).json();
-        const version = await (await fetch(endpoint+'/json/version')).json();
-        control = await connect(version.webSocketDebuggerUrl);
+        const chromeInfo = await (await fetch(endpoint+'/json/version')).json();
+        control = await connect(chromeInfo.webSocketDebuggerUrl);
         const tab = await until(async () => (await targets()).find(t=>t.url===dashboard),'Не найдено окно мастера.');
         ui = await connect(tab.webSocketDebuggerUrl);
         ui.onClose(()=>{ closed = true; });

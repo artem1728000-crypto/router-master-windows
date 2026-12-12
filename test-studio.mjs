@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {mkdtemp,rm,readFile,readdir} from 'node:fs/promises';
+import {mkdtemp,rm,readFile,readdir,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
@@ -9,7 +9,8 @@ import {connect,vendorFor} from './chrome.mjs';
 assert.equal(vendorFor('D4:9C:53:01:02:03'),'Netcraze');
 assert.equal(vendorFor('00:0C:42:AB:CD:EF'),'MikroTik');
 assert.equal(vendorFor('02:0C:42:AB:CD:EF'),'');
-import {validate,play} from './scenario.mjs';
+import {validate,play,pageAction} from './scenario.mjs';
+import {version} from './cloud.mjs';
 
 const step={action:'click',page:47,kind:'button:submit',selector:'#save',label:'OK',delay:0,timeout:150};
 const data={version:1,name:'Demo',steps:[step]};
@@ -115,11 +116,49 @@ async function testRecovery(page) {
     assert.deepEqual(await evaluate(page,'[clicks,early]'),[2,false]);
     console.log('Повтор «Далее», сброс ввода, однократное сохранение, продолжение и два экрана с одинаковой кнопкой — OK');
 }
+async function testMenus(page) {
+    const oldLink={...step,page:1047199809,kind:'a:',selector:'body:nth-child(2)>nav:nth-child(1)>a:nth-child(3)',label:'Общие настройки'};
+    const path=process.env.ROUTER_TEST_BACKUP;
+    const samples=path?JSON.parse(await readFile(path,'utf8')).scenarios.map(validate):[
+        {steps:[{...step,action:'fill',field:'ADMIN_PASSWORD',selector:'#pwd',kind:'input:text',label:'',page:oldLink.page},null,null,
+            oldLink,{...oldLink,label:'Wi-Fi'}]}];
+    await evaluate(page,`history.replaceState({},'', '/cgi-bin/luci/');
+        document.body.innerHTML='<input id="pwd" type="password"><input id="luci_password2" type="password"><nav><a>Система</a><a>Общие настройки</a><a>Диагностика</a><a>Wi‑Fi</a></nav>';
+        window.pressed=[];
+        document.addEventListener('click',event=>pressed.push(event.target.innerText));`);
+    const invoke=(s,probe=false)=>evaluate(page,'('+pageAction+')(...'+JSON.stringify([fixture,s,'demo',{probe}])+')');
+    for(const {steps} of samples) {
+        assert.equal((await invoke(steps[0],true)).reason,'ready');
+        const menu=steps[3];
+        const wifi={...steps[4],page:menu.page};
+        assert.equal((await invoke(menu)).byLabel,true);
+        assert.equal((await invoke(wifi)).byLabel,true);
+        assert.deepEqual(await evaluate(page,'pressed.splice(0)'),['Общие настройки','Wi‑Fi']);
+        await evaluate(page,"document.querySelector('nav').insertAdjacentHTML('beforeend','<a>Общие настройки</a>')");
+        assert.equal((await invoke(menu)).reason,'ambiguous');
+        assert.equal((await invoke({...menu,page:0})).reason,'page');
+        assert.equal(await evaluate(page,'pressed.length'),0);
+        await evaluate(page,"document.querySelector('nav').lastElementChild.remove()");
+    }
+    console.log('Проверка меню LuCI, смены типа пароля и неоднозначных ссылок — OK',samples.length);
+}
 async function test(ui,targets) {
     const exec=expr=>evaluate(ui,expr);
+    const size=(width,height)=>ui.call('Emulation.setDeviceMetricsOverride',{width,height,mobile:false,deviceScaleFactor:1});
+    async function layout(button,name) {
+        for(const [width,height] of [[1366,680],[1010,685],[1184,630]]) {
+            await size(width,height);
+            if(process.env.ROUTER_SHOTS && width===1010) {
+                const shot=await ui.call('Page.captureScreenshot',{format:'png'});
+                await writeFile(join(process.env.ROUTER_SHOTS,name+'.png'),Buffer.from(shot.data,'base64'));
+            }
+            assert(await exec("document.documentElement.scrollWidth<=innerWidth && $('"+button+"').getBoundingClientRect().bottom<=innerHeight"),name+' '+width);
+        }
+    }
     let page;
     try {
         await wait(()=>exec("!!window.exchange && !$('refresh').disabled"));
+        assert.equal(await exec("$('appVersion').textContent"),'v'+version);
         await exec("$('editPreset').click(); $('personal').value='test-secret'; $('presetForm').requestSubmit()");
         await wait(()=>exec("presets.length===4"));
         assert(!(await readFile(join(folder,'password-preset.bin'),'utf8')).includes('test-secret'));
@@ -168,6 +207,8 @@ async function test(ui,targets) {
         assert(!raw.includes('test-secret')&&!raw.includes('wifi-test'));
         assert.deepEqual(JSON.parse(raw).steps.map(s=>s.action),['manual','fill','fill','fill','toggle','select','click','wait']);
         assert.equal(await exec("document.querySelectorAll('#params input').length"),2);
+        await exec("receive({type:'available',offline:true})");
+        await layout('play','home');
         assert(await exec("[...document.querySelectorAll('#params input,#manualPwd,#secret')].every(i=>i.type==='text')"));
         await exec("document.querySelector('#params .presets button').click()");
         assert.equal(await exec("$('params').querySelector('input').value"),'admin');
@@ -178,6 +219,7 @@ async function test(ui,targets) {
         await exec("$('resume').click()");
         await wait(()=>exec("!$('resume').hidden && $('resume').textContent==='Проверить снова'"));
         assert(await exec("$('status').textContent.includes('не активен') && $('progress').value===1"));
+        await layout('resume','paused');
         await exec("$('exportFile').click()");
         await wait(()=>exec("!!backupText"));
         assert(await exec("JSON.parse(backupText).events.some(line=>line.endsWith('timeout'))"));
@@ -238,6 +280,7 @@ async function test(ui,targets) {
         await exec("$('forgetManual').click()");
         await wait(()=>exec("$('manualPanel').hidden"));
         await testRecovery(page);
+        await testMenus(page);
         console.log('Адаптеры, MAC, ручной вход, DPAPI и восстановление параметров — OK');
         console.log('Chrome: смена шлюза, запись, раздельные и общие пароли, подтверждение и отмена удаления — OK');
     } catch(e) {

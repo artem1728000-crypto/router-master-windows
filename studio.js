@@ -168,7 +168,7 @@ function renderAdapters(adapters) {
         const label=a.status==='Disabled'?'Отключён в Windows':a.status==='Disconnected'?
             (a.wired?'LAN-кабель не подключён':'Нет подключения'):!up?'Инициализация':
             !a.hostIp?'Ожидание IPv4':!ready?'Автоадрес · нет DHCP':!a.ip?'Нет частного шлюза':'Подключено';
-        row.className='adapter '+(ready?'online':up?'waiting':'');
+        row.className='adapter '+(ready?'online':up?'waiting':'disconnected');
         const part=(name,value)=>{
             const cell=element('span');
             cell.append(element('small',name),value);
@@ -260,13 +260,17 @@ function status(text,style='') {
     $('status').className=style;
 }
 function screen(next) {
+    if(mode!==next) window.scrollTo(0,0);
     mode=next;
+    document.body.dataset.mode=mode;
     const home=mode==='home', editing=mode==='edit', recording=mode==='record';
     show('home',home);
     show('manualOpen',home);
     if(!home) resetManual();
     if((home||editing)&&pendingRoutes) updateRoutes(pendingRoutes);
     show('tools',home);
+    if(mode==='play') $('runActions').append($('exportFile'));
+    else if($('exportFile').parentNode!==$('files')) $('files').prepend($('exportFile'));
     show('files',home||mode==='play');
     show('importFile',home);
     show('editPreset',home);
@@ -451,7 +455,7 @@ $('play').onclick=()=>{
     if($('same').checked) values.ADMIN_PASSWORD=values.WIFI_PASSWORD;
     index=undefined;
     elapsed=0;
-    $('timing').replaceChildren(...selected().steps.map((s,i)=>element('p',(i+1)+'. '+describe(s))));
+    $('timing').replaceChildren(...selected().steps.map((s,i)=>element('p',(i+1)+'. '+describe(s)+(s.field?' · '+(fields[s.field]||s.field):''))));
     $('progress').max=selected().steps.length;
     $('progress').value=0;
     show('progress',true);
@@ -533,7 +537,7 @@ function receive(m) {
             break;
         case 'available':
             if(m.finished) busyState(false);
-            $('updates').textContent=m.offline?'Не удалось проверить обновление на Яндекс Диске.':
+            $('updates').textContent=m.offline?'Яндекс Диск недоступен. Проверить обновления можно позже.':
                 m.tag?'Доступно обновление '+m.tag:'Установлена актуальная версия.';
             break;
         case 'synced': {
@@ -566,7 +570,7 @@ function receive(m) {
             if(m.type==='init') {
                 setPresets(m);
                 $('github').href='https://github.com/'+m.repository+'#readme';
-                document.querySelector('header strong').textContent='Мастер роутеров · '+m.version;
+                $('appVersion').textContent='v'+m.version;
                 connection(m.connected);
             }
             pending=connected;
@@ -598,13 +602,13 @@ function receive(m) {
                 status('Шаг '+(index+1)+' из '+selected().steps.length+' · '+describe(step)+'\n'+detail);
                 row.textContent=title+' — '+detail;
                 row.className='active';
-                $('timing').scrollTop=row.offsetTop-$('timing').offsetTop-65;
+                $('timing').scrollTop=row.offsetTop-65;
             }
             break;
         }
         case 'manual':
-            status(m.message?m.message+' Проверь страницу, затем нажми «Проверить снова».'+
-                (m.logging?' Журнал в %LOCALAPPDATA%\\RouterMaster\\last-run.log':''):
+            status(m.message?m.message+' Проверь страницу и нажми «Проверить снова».'+
+                (m.logging?' Журнал доступен в «Выгрузить в файл».':''):
                 'Выполни ручное действие или переподключись к Wi-Fi, затем нажми «Продолжить».',m.message?'error':'');
             $('resume').textContent=m.message?'Проверить снова':'Продолжить';
             show('resume',true);

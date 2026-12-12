@@ -50,9 +50,64 @@ dialog::backdrop{background:#102b4666}
 #params .row{align-items:flex-end}
 #params input,#manualPwd,#personal,#secret{font:16px Consolas,monospace;min-width:190px}
 #params .presets{flex-basis:100%}
+header div,main{max-width:1240px;padding:12px 20px}
+header div,.row{gap:9px}
+header strong{white-space:nowrap;font-size:19px}
+header strong small{color:#b0d9ec;font-size:14px;font-weight:400}
+#tools{margin-left:auto}
+#tools a{font-size:14px}
+#more{padding:12px;border-radius:10px;border:1px solid #c7d3df}
+#more .row{justify-content:center}
+#notices{margin:0 0 8px;color:#51677a}
+#notices:has(#updates:empty):has(#cloud:empty){display:none}
+#adapters{display:flex;flex-wrap:wrap;gap:8px}
+.adapter{flex:1 1 auto;gap:14px}
+.adapter.disconnected{flex:0 1 auto;order:2}
+#networkInfo{flex:1;min-width:180px}
+#home,#tenda{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+#home h2,#tenda h2{margin:0}
+#home .row:first-of-type{flex:1;min-width:0}
+#home #empty{flex-basis:100%;margin:0}
+#tenda p{display:none}
+#runner{position:relative}
+#timing{position:relative;overscroll-behavior:contain}
+#timing:empty{display:none}
+body[data-mode=play] :is(#params,#memory,#shared,#network,#notices){display:none}
+body[data-mode=play] #files:not(:has(#fileStatus:not(:empty))){display:none}
+#runActions #exportFile{margin-left:auto}
+body[data-mode=play] #timing{max-height:clamp(118px,calc(100vh - 350px),460px)}
+@media(min-width:760px){
+    #params{flex-direction:column;align-items:stretch}
+    #params .row{align-items:center}
+    #params label{display:grid;grid-template-columns:170px minmax(168px,1fr);align-items:center;gap:8px}
+    #params .presets{flex-basis:auto}
+    #params input{min-width:0;width:195px}
+}
+@media(max-height:800px),(max-width:1100px){
+    body{font-size:14px;line-height:1.35}
+    header div,main{padding:9px 16px}
+    button,input,select{padding:7px 10px}
+    section{padding:11px 14px;margin:9px 0;border-radius:10px}
+    h2{font-size:16px;margin-bottom:8px}
+    .adapter{padding:7px 11px;gap:12px}
+    #files,#adapters,#network,#params,#memory{margin-bottom:8px}
+    #status{padding:8px 12px}
+    #timing{margin-top:5px}
+    #timing p{padding:5px 9px}
+    #tools button,.presets button{padding:6px 8px}
+    #params label{grid-template-columns:160px auto}
+    #params .row{gap:7px}
+    .step{padding:7px 0}
+    .step small{max-height:3em;overflow:auto}
+}
+@media(max-width:900px){
+    #home .row:first-of-type{flex-basis:100%}
+    #tools{margin-left:0}
+    header strong{flex-basis:100%}
+}
 </style>
 <header><div><svg viewBox="0 0 32 32"><path d="M5 19V6M27 19V6M3 19H29V27H3ZM8 23h1m4 0h1M11 10Q16 5 21 10M14 13Q16 11 18 13"/></svg>
-<strong>Мастер роутеров</strong><label for="ip">Шлюз · HTTP</label><input id="ip" autocomplete="off">
+<strong>Мастер роутеров <small id="appVersion"></small></strong><label for="ip">Шлюз · HTTP</label><input id="ip" autocomplete="off">
 <button id="refresh" disabled>Обновить шлюз</button></div></header>
 <main>
 <div class="row" id="files" hidden>
@@ -60,6 +115,15 @@ dialog::backdrop{background:#102b4666}
 <button id="importFile">Восстановить из файла</button>
 <button id="editPreset">Мой пароль</button>
 <input type="file" id="sourceFile" accept=".json,application/json" hidden>
+<div class="row" id="tools" hidden>
+<button id="update">Проверить обновления</button>
+<button popovertarget="more" id="moreButton">Ещё ▾</button>
+<div id="more" popover><div class="row">
+<a id="github" target="_blank" rel="noopener">GitHub · Инструкция</a>
+<button id="sync">Синхронизация</button>
+<button id="disconnect" hidden>Отключить</button>
+</div></div>
+</div>
 <small id="fileStatus" role="status"></small>
 </div>
 <dialog id="backupDialog">
@@ -78,13 +142,7 @@ dialog::backdrop{background:#102b4666}
 <p id="syncWarning" hidden>На этом ПК включён обмен с GitHub. Новые записи попадут в следующую синхронизацию.</p>
 <div class="row"><button id="cancelRestore">Отмена</button><button class="primary" id="confirmRestore">Восстановить</button></div>
 </dialog>
-<div class="row" id="tools" hidden>
-<a id="github" target="_blank" rel="noopener">GitHub · Инструкция</a>
-<button id="update">Проверить обновления</button>
-<button id="sync">Синхронизация</button>
-<button id="disconnect" hidden>Отключить</button>
-</div>
-<p><small id="updates"></small> <small id="cloud" role="status"></small></p>
+<p id="notices"><small id="updates"></small> <small id="cloud" role="status"></small></p>
 <dialog id="presetDialog"><h2>Мой пароль</h2>
 <p>Четвёртая кнопка для быстрого ввода. Пароль виден на экране и хранится только в этой учётной записи Windows.</p>
 <form id="presetForm">
@@ -127,7 +185,7 @@ dialog::backdrop{background:#102b4666}
 <div class="row" id="params"></div>
 <p id="shared" hidden><label><input type="checkbox" id="same"> Использовать пароль Wi-Fi для входа в настройки роутера</label></p>
 <div class="row" id="memory"><label><input id="remember" type="checkbox"> Запомнить параметры этого сценария на ПК</label><button id="forget">Забыть параметры</button></div>
-<div class="row"><button class="primary" id="play">Запустить настройку</button><button id="edit">Изменить шаги</button><button id="resume" hidden>Продолжить</button><button id="cancel" hidden>Остановить</button></div>
+<div class="row" id="runActions"><button class="primary" id="play">Запустить настройку</button><button id="edit">Изменить шаги</button><button id="resume" hidden>Продолжить</button><button id="cancel" hidden>Остановить</button></div>
 <button id="reopen" hidden>Открыть шлюз заново и продолжить</button>
 <progress id="progress" hidden></progress>
 <div id="timing"></div>

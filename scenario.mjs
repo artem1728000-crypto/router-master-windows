@@ -20,7 +20,8 @@ export function pageAction(origin, step, value, options={}) {
         return parts.join('>');
     };
     const kind = el => el.localName + ':' + (el.type || el.getAttribute('role') || '');
-    const caption = el => (el.innerText || '').trim().replace(/\s+/g,' ');
+    const normalize = text => text.trim().replace(/\s+/g,' ').replace(/[\u2010\u2011]/g,'-');
+    const caption = el => normalize(el.innerText || '');
     const checked = el => el.matches('input[type=checkbox],input[type=radio]') ? el.checked :
         el.hasAttribute('aria-checked') ? el.getAttribute('aria-checked') === 'true' : undefined;
     if (!step) {
@@ -80,7 +81,8 @@ export function pageAction(origin, step, value, options={}) {
         [kind(el),el.id,el.name,el.matches('button,h1,h2,h3,[role=heading],[role=button]')?caption(el).slice(0,100):''].join('|')).join('\n');
     for(const char of shape) signature=(31*signature+char.charCodeAt(0))|0;
     const screen=performance.timeOrigin+'-'+signature;
-    const result=(reason,extra={})=>({reason,screen,page,...extra});
+    let byLabel=false;
+    const result=(reason,extra={})=>({reason,screen,page,byLabel,...extra});
     if(page!==step.page) return result('page');
     if(document.readyState==='loading') return result('loading');
     if(options.expected && options.expected!==screen) return result('moving');
@@ -88,12 +90,28 @@ export function pageAction(origin, step, value, options={}) {
         return result('busy');
     let matches = [...document.querySelectorAll(step.selector)].filter(el=>visible(el) ||
         (step.action==='toggle' || step.state!==undefined) && [...(el.labels||[])].some(visible));
-    if(!matches.length && step.action==='click' && /^(далее|next)$/i.test(step.label)) {
-        matches=controls.filter(el=>kind(el)===step.kind && caption(el)===step.label);
+    const label=normalize(step.label);
+    const sameKind=el=>kind(el)===step.kind || (step.action==='fill' && /PASSWORD/.test(step.field) &&
+        /^input:(password|text)$/.test(step.kind) && /^input:(password|text)$/.test(kind(el)));
+    const sameTarget=el=>sameKind(el)&&(!label||caption(el)===label);
+    // LuCI can rearrange its menus. Keep form buttons scoped to the original container.
+    if(step.action==='click' && label && matches.length<=1 && !matches.some(sameTarget)) {
+        let candidates=[];
+        if(step.kind.startsWith('a:')) candidates=[...document.querySelectorAll('a')];
+        else if(/^(далее|next)$/i.test(label)) candidates=controls;
+        else if(step.kind.startsWith('button:') && /^#[\w-]+>/.test(step.selector)) {
+            const scope=step.selector.split('>')[0];
+            candidates=[...document.querySelectorAll(scope+' button')];
+        }
+        const alternatives=candidates.filter(el=>visible(el)&&sameTarget(el));
+        if(alternatives.length) {
+            byLabel=true;
+            matches=alternatives;
+        }
     }
     if (matches.length!==1) return result(matches.length?'ambiguous':'missing');
     const el = matches[0];
-    if (kind(el) !== step.kind || (step.label && caption(el) !== step.label)) return result('different');
+    if (!sameTarget(el)) return result('different');
     if (step.action === 'wait') return result(step.state === undefined || checked(el) === step.state?'ready':'state');
     if (el.matches(':disabled,[aria-disabled=true]') || el.closest('[inert],[aria-busy=true]')) return result('disabled');
     if(options.after===screen) return result('unchanged');
@@ -172,6 +190,7 @@ export function validate(scenario) {
 }
 
 const reasons={
+    caption:'Нашёл элемент по подписи',
     origin:'Ожидаю страницу шлюза', page:'Открыта другая страница', loading:'Страница загружается',
     moving:'Экран меняется', unchanged:'Ожидаю смену экрана', busy:'На странице индикатор загрузки',
     ambiguous:'Найдено несколько элементов', missing:'Элемент пока не виден', different:'Изменилась подпись или тип элемента',
@@ -237,6 +256,7 @@ export async function play(client, origin, scenario, values, signal, report, man
             if(previous && (requestsPending()||info.screen!==previous.screen||['busy','loading','covered','disabled','origin'].includes(info.reason)))
                 previous.retryable=false;
             if(info.reason==='ready') {
+                if(info.byLabel) notify('caption',info);
                 if(verify||step.action==='wait') {
                     completed=info;
                     break;

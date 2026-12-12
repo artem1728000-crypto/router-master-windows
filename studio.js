@@ -11,6 +11,41 @@ const send = (type,params={}) => queue.push({type,...params});
 const names = {click:'Нажать',toggle:'Переключатель',select:'Выбрать',fill:'Ввести',wait:'Проверить',manual:'Ручная пауза'};
 const fields = {WIFI_PASSWORD:'Пароль Wi-Fi',ADMIN_PASSWORD:'Пароль администратора',SSID:'Имя сети'};
 let items=[], steps=[], id, mode, index, elapsed;
+let presets=[],personal='';
+function renderPresets(box,input) {
+    box.replaceChildren();
+    for(const password of presets) {
+        const button=element('button',password);
+        button.type='button';
+        button.onclick=()=>{
+            input.value=password;
+            input.dispatchEvent(new Event('input',{bubbles:true}));
+            input.focus();
+            input.setSelectionRange(password.length,password.length);
+        };
+        box.append(button);
+    }
+}
+function setPresets(m) {
+    presets=m.presets;
+    personal=m.personal;
+    renderPresets($('manualPresets'),$('manualPwd'));
+    for(const box of $('params').querySelectorAll('.presets')) renderPresets(box,box.parentNode.querySelector('input'));
+}
+$('editPreset').onclick=()=>{
+    $('personal').value=personal;
+    show('clearPreset',!!personal);
+    $('presetDialog').showModal();
+    $('personal').select();
+};
+$('closePreset').onclick=()=>$('presetDialog').close();
+$('presetDialog').onclose=()=>{$('personal').value='';};
+function savePreset(password) {
+    $('presetDialog').close();
+    send('preset',{password});
+}
+$('clearPreset').onclick=()=>savePreset('');
+$('presetForm').onsubmit=e=>{e.preventDefault();savePreset($('personal').value);};
 let connected=false, pending=false, busy=false;
 let backupText='',saving=false,request=0;
 function fileStatus(message) {
@@ -234,6 +269,7 @@ function screen(next) {
     show('tools',home);
     show('files',home||mode==='play');
     show('importFile',home);
+    show('editPreset',home);
     show('tenda',home);
     show('runner',mode==='play'||(home && !!selected()));
     show('editor',editing||recording);
@@ -284,8 +320,9 @@ function home() {
         group.dataset.field=key;
         const label=element('label',fields[key]||key);
         const input=element('input');
-        input.type=key==='SSID'?'text':'password';
-        input.autocomplete='new-password';
+        input.type='text';
+        input.autocomplete='off';
+        input.spellcheck=false;
         input.dataset.key=key;
         label.append(input);
         group.append(label);
@@ -294,9 +331,14 @@ function home() {
             const button=element('button','Сгенерировать');
             button.onclick=()=>{
                 input.value=Array.from(crypto.getRandomValues(new Uint8Array(4)),n=>String(n%10).repeat(2)).join('');
-                input.type='text';
             };
             group.append(button);
+        }
+        if(key!=='SSID') {
+            const box=element('div');
+            box.className='presets';
+            renderPresets(box,input);
+            group.append(box);
         }
     }
 }
@@ -467,8 +509,7 @@ function receive(m) {
                 $('rememberManual').disabled=!manualMac;
                 $('manualNote').textContent=manualMac?'Сохранение только для '+manualMac:'Для запоминания нужен однозначный MAC шлюза. Обнови шлюз после входа.';
             }
-            $('manualPwd').value='';
-            $('manualPwd').placeholder=m.saved?'Пароль сохранён':'Пароль администратора';
+            if(m.opened) $('manualPwd').value=m.password||'';
             $('rememberManual').checked=m.saved;
             show('forgetManual',m.saved);
             status(m.message,'ok');
@@ -514,8 +555,16 @@ function receive(m) {
             if(m.type==='deleteFailed') status('Не удалось удалить сценарий. Проверь доступ к файлу.','error');
             else {items=m.items;home();pending=connected;status('Сценарий удалён.','ok');}
             break;
+        case 'preset':
+            if(m.error) status(m.error,'error');
+            else {
+                setPresets(m);
+                status(personal?'Личный вариант сохранён на этом ПК.':'Личный вариант удалён.','ok');
+            }
+            break;
         case 'init': case 'saved':
             if(m.type==='init') {
+                setPresets(m);
                 $('github').href='https://github.com/'+m.repository+'#readme';
                 document.querySelector('header strong').textContent='Мастер роутеров · '+m.version;
                 connection(m.connected);

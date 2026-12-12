@@ -76,9 +76,26 @@ if (Test-Path -LiteralPath $passwordFile) {
 }
 
 $password = $lastPassword
+$quickPasswords = @('admin1234')
+$presetFile = Join-Path $env:LOCALAPPDATA 'RouterMaster/scenarios/password-preset.bin'
+if (Test-Path -LiteralPath $presetFile -PathType Leaf) {
+    try {
+        Add-Type -AssemblyName System.Security
+        $encrypted = [Convert]::FromBase64String([IO.File]::ReadAllText($presetFile))
+        $personal = [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect($encrypted,$null,'CurrentUser'))
+        if ($personal -cmatch '\A[ -~]{8,63}\z' -and $personal -cnotin $quickPasswords) { $quickPasswords += $personal }
+    } catch { Write-Warning 'Windows не удалось прочитать личный пароль.' }
+}
+for ($i = 0; $i -lt $quickPasswords.Count; $i++) {
+    Write-Host "$($i+1) — $($quickPasswords[$i])"
+}
 while ($true) {
     $prompt = if ($password) { "Пароль Wi-Fi и учётной записи [$password]" } else { 'Пароль Wi-Fi и учётной записи' }
-    $entry = Read-Host "$prompt (Г — сгенерировать)"
+    $entry = Read-Host "$prompt (номер, свой пароль или Г — сгенерировать)"
+    if ($entry -match '^[12]$' -and [int]$entry -le $quickPasswords.Count) {
+        $password = $quickPasswords[([int]$entry - 1)]
+        continue
+    }
     if ($entry -eq 'г') {
         $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
         try {

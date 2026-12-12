@@ -14,6 +14,56 @@ import { pageAction, play, validate } from './scenario.mjs';
 const dashboard = new URL('./studio.html',import.meta.url).href;
 const library = new Map();
 
+// Isolated Chrome world. Keep the router's original input type and selectors intact.
+function passwordBar(origin,presets) {
+    if(location.origin!==origin||window!==top) return;
+    if(window.updateRouterPresets) {window.updateRouterPresets(presets);return;}
+    let host,field,display;
+    function paint() {
+        if(field) display.textContent=(field.value||'Введите пароль')+'   ·   '+field.value.length;
+    }
+    function hide() {
+        host?.remove();
+        host=field=display=window.routerPresetHost=null;
+    }
+    function show(el) {
+        hide();
+        if(!el?.matches?.('input[type=password]')||el.disabled||el.readOnly) return;
+        field=el;
+        host=window.routerPresetHost=document.createElement('div');
+        const side=el.getBoundingClientRect().top>innerHeight/2?'top':'bottom';
+        host.style.cssText='all:initial;position:fixed;z-index:2147483647;left:12px;'+side+':12px;max-width:calc(100vw - 24px)';
+        const root=host.attachShadow({mode:'closed'});
+        const panel=document.createElement('div');
+        panel.style.cssText='padding:10px;background:#102b46;color:white;border-radius:10px;box-shadow:0 3px 14px #0003';
+        display=document.createElement('div');
+        display.style.cssText='font:16px Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;padding:3px 6px 8px';
+        panel.append(display);
+        for(const password of presets) {
+            const button=document.createElement('button');
+            button.type='button';
+            button.textContent=password;
+            button.style.cssText='font:14px Consolas,monospace;margin:3px;border:0;padding:7px;border-radius:6px;background:#e0faf4;color:#075c53;cursor:pointer';
+            button.onmousedown=e=>e.preventDefault();
+            button.onclick=e=>{
+                if(!e.isTrusted||el!==document.activeElement||el.disabled||el.readOnly) return;
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,password);
+                window.routerPresetInput?.(el);
+                for(const name of ['input','change']) el.dispatchEvent(new Event(name,{bubbles:true}));
+                paint();
+            };
+            panel.append(button);
+        }
+        root.append(panel);
+        document.documentElement.append(host);
+        paint();
+    }
+    window.updateRouterPresets=values=>{presets=values;show(document.activeElement);};
+    window.addEventListener('focusin',e=>{if(e.isTrusted) show(e.target);},true);
+    window.addEventListener('focusout',e=>{if(e.target===field) hide();},true);
+    window.addEventListener('input',e=>{if(e.target===field) paint();},true);
+}
+
 export function networkReader() {
     const script = `
         $ErrorActionPreference='Stop'
@@ -233,6 +283,20 @@ export async function run({folder,fixture,ready,gateways}={}) {
             }
         }
         const prefs=join(folder,'local-settings.bin');
+        const presetFile=join(folder,'password-preset.bin');
+        let personal='';
+        if(existsSync(presetFile)) {
+            try {personal=await protect(await readFile(presetFile,'utf8'),true);}
+            catch {send('preset',{error:'Не удалось прочитать личный вариант. Задай его заново.'});}
+        }
+        const choices=()=>({personal,presets:[...new Set(['admin','admin1','admin1234',personal].filter(Boolean))]});
+        async function passwordTools(client,origin,previous) {
+            await client.call('Page.enable');
+            if(previous) await client.call('Page.removeScriptToEvaluateOnNewDocument',{identifier:previous});
+            const {identifier}=await client.call('Page.addScriptToEvaluateOnNewDocument',{
+                worldName:'RouterRecorder',runImmediately:!!previous,source:'('+passwordBar+')('+JSON.stringify(origin)+','+JSON.stringify(choices().presets)+')'});
+            return identifier;
+        }
         let remembered={};
         let readable=true;
         if(existsSync(prefs)) {
@@ -280,13 +344,15 @@ export async function run({folder,fixture,ready,gateways}={}) {
                 if(manual?.origin!==origin||manual?.key!==key) {
                     if(manual) await control.call('Target.disposeBrowserContext',{browserContextId:manual.context}).catch(()=>{});
                     const {browserContextId}=await control.call('Target.createBrowserContext',{disposeOnDetach:true});
-                    const {targetId}=await control.call('Target.createTarget',{url:origin+'/',newWindow:true,browserContextId});
+                    const {targetId}=await control.call('Target.createTarget',{url:'about:blank',newWindow:true,browserContextId});
                     const target=await until(async ()=>(await targets()).find(t=>t.id===targetId),'Окно недоступно.');
                     const client=await connect(target.webSocketDebuggerUrl);
-                    manual={origin,key,targetId,client,context:browserContextId};
+                    const script=await passwordTools(client,origin);
+                    await client.call('Page.navigate',{url:origin+'/'});
+                    manual={origin,key,targetId,client,context:browserContextId,script};
                     client.onClose(()=>{if(manual?.client===client) manual=null;});
                 }
-                send('manualStatus',{opened:true,mac,saved:!!remembered[key],message:'Ручные настройки открыты. При необходимости подставь пароль из мастера.'});
+                send('manualStatus',{opened:true,mac,password:remembered[key],saved:!!remembered[key],message:'Ручные настройки открыты. При необходимости подставь пароль из мастера.'});
             }
             if(manual) await control.call('Target.activateTarget',{targetId:manual.targetId});
         }
@@ -328,7 +394,7 @@ export async function run({folder,fixture,ready,gateways}={}) {
                     send('step',{step});
                 });
                 await client.call('Runtime.enable');
-                await client.call('Page.enable');
+                await passwordTools(client,origin);
                 await client.call('Runtime.addBinding',{name:'routerStep',executionContextName:'RouterRecorder'});
                 await client.call('Page.addScriptToEvaluateOnNewDocument',{
                     worldName:'RouterRecorder',source:'('+pageAction+')('+JSON.stringify(origin)+')'});
@@ -439,10 +505,27 @@ export async function run({folder,fixture,ready,gateways}={}) {
                         case 'cancelRestore': preview=null;break;
                         case 'reload':
                             stop();
-                            send('init',{items:list(),skipped,version,repository,connected:connected(),readable});
+                            send('init',{items:list(),skipped,version,repository,connected:connected(),readable,...choices()});
                             if(!fixture) update(null).then(tag=>send('available',{tag})).catch(()=>send('available',{offline:true}));
                             await refresh();
                             break;
+                        case 'preset': {
+                            try {
+                                const value=command.password;
+                                if(typeof value!=='string'||value.length>128||/[\r\n]/.test(value)) throw Error();
+                                if(value) {
+                                    await writeFile(presetFile+'.tmp',await protect(value));
+                                    await rename(presetFile+'.tmp',presetFile);
+                                } else await rm(presetFile,{force:true});
+                                personal=value;
+                                if(manual) {
+                                    const active=manual;
+                                    active.script=await passwordTools(active.client,active.origin,active.script);
+                                }
+                                send('preset',choices());
+                            } catch {send('preset',{error:'Не удалось сохранить личный вариант.'});}
+                            break;
+                        }
                         case 'update':
                             try {
                                 const tag=await update(fileURLToPath(new URL('.',import.meta.url)));

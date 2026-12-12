@@ -36,9 +36,8 @@ export function pageAction(origin, step, value, options={}) {
                 delay: 0, timeout: 15000, ...extra
             }));
         }
-        window.addEventListener('input', e => {
-            const el = e.target;
-            if (!e.isTrusted || !el.matches('input,textarea') || el.matches('[type=checkbox],[type=radio],[type=file],[type=hidden]')) return;
+        function recordInput(el) {
+            if (!el.matches('input,textarea') || el.matches('[type=checkbox],[type=radio],[type=file],[type=hidden]')) return;
             const hint = [el.type,el.id,el.name,el.autocomplete,el.placeholder,el.getAttribute('aria-label'),
                 ...Array.from(el.labels||[],caption)].join(' ');
             const password = /pass|pwd|psk|key|парол/i.test(hint);
@@ -49,7 +48,9 @@ export function pageAction(origin, step, value, options={}) {
                     visible(input) && /ssid/i.test(input.id+' '+input.name)) ? 'WIFI_PASSWORD' :
                 'ADMIN_PASSWORD';
             add(el,'fill',{field});
-        }, true);
+        }
+        window.routerPresetInput=recordInput;
+        window.addEventListener('input', e => {if(e.isTrusted) recordInput(e.target);},true);
         window.addEventListener('change', e => {
             const el = e.target;
             if (!e.isTrusted) return;
@@ -57,7 +58,7 @@ export function pageAction(origin, step, value, options={}) {
             if (el.matches('input[type=checkbox],input[type=radio]')) add(el,'toggle',{state:el.checked});
         }, true);
         window.addEventListener('click', e => {
-            if (!e.isTrusted) return;
+            if (!e.isTrusted || e.target===window.routerPresetHost) return;
             const el = e.target.closest('button,a,[role=button],[aria-checked],input,label') || e.target;
             if (e.altKey) {
                 e.preventDefault();

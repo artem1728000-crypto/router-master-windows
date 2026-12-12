@@ -120,6 +120,10 @@ async function test(ui,targets) {
     let page;
     try {
         await wait(()=>exec("!!window.exchange && !$('refresh').disabled"));
+        await exec("$('editPreset').click(); $('personal').value='test-secret'; $('presetForm').requestSubmit()");
+        await wait(()=>exec("presets.length===4"));
+        assert(!(await readFile(join(folder,'password-preset.bin'),'utf8')).includes('test-secret'));
+        assert.deepEqual(await exec('presets'),['admin','admin1','admin1234','test-secret']);
         assert.equal(await exec("$('ip').value"),'192.168.1.1');
         await exec("$('refresh').click()");
         await wait(()=>exec("!$('refresh').disabled"));
@@ -134,7 +138,11 @@ async function test(ui,targets) {
                 await page.call('Input.dispatchMouseEvent',{...point,type,button:'left',clickCount:1,modifiers});
         };
         await click('#pwd');
-        await page.call('Input.insertText',{text:'test-secret'});
+        const presetPoint=await evaluate(page,"(()=>{const r=document.documentElement.lastElementChild.getBoundingClientRect();return {x:r.right-30,y:r.bottom-24}})()");
+        for(const type of ['mousePressed','mouseReleased'])
+            await page.call('Input.dispatchMouseEvent',{...presetPoint,type,button:'left',clickCount:1});
+        assert.equal(await evaluate(page,'pwd.value'),'test-secret');
+        await wait(()=>exec("steps.length===1 && steps[0].action==='fill'"));
         await click('#repeatPwd');
         await page.call('Input.insertText',{text:'test-secret'});
         await click('#wifiPwd');
@@ -160,6 +168,9 @@ async function test(ui,targets) {
         assert(!raw.includes('test-secret')&&!raw.includes('wifi-test'));
         assert.deepEqual(JSON.parse(raw).steps.map(s=>s.action),['manual','fill','fill','fill','toggle','select','click','wait']);
         assert.equal(await exec("document.querySelectorAll('#params input').length"),2);
+        assert(await exec("[...document.querySelectorAll('#params input,#manualPwd,#secret')].every(i=>i.type==='text')"));
+        await exec("document.querySelector('#params .presets button').click()");
+        assert.equal(await exec("$('params').querySelector('input').value"),'admin');
         await exec("$('same').click()");
         assert(await exec("$('params').firstChild.hidden"));
         await exec("$('same').click(); $('params').querySelector('input').value='new-secret'; $('params').querySelectorAll('input')[1].value='wifi-test'; $('remember').click(); $('play').click()");
@@ -213,6 +224,8 @@ async function test(ui,targets) {
         console.log('JSON: выгрузка на паузе, скачивание, восстановление без паролей — OK');
         await exec("$('manualOpen').click()");
         await wait(()=>exec("!$('manualPanel').hidden"));
+        await exec("$('manualPresets').children[2].click()");
+        assert.equal(await exec("$('manualPwd').value"),'admin1234');
         const manualTab=await wait(async()=> (await targets()).find(t=>t.url===fixture+'/'));
         page=await connect(manualTab.webSocketDebuggerUrl);
         await evaluate(page,'repeatPwd.hidden=true;wifiPwd.hidden=true');

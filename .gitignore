@@ -8,4 +8,5 @@ node.exe
 scenarios/
 sync.config
 local-settings.bin
+password-preset.bin
 *.enc

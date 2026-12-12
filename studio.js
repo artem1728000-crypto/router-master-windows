@@ -45,26 +45,86 @@ $('getUpdate').onclick=()=>{
     send('update');
 };
 let searching=true;
+let pinned=false,manualMac='',pendingRoutes;
+function resetManual() {
+    show('manualPanel',false);
+    $('manualPwd').value='';
+    manualMac='';
+}
+function renderAdapters(adapters) {
+    $('adapters').replaceChildren();
+    for(const a of adapters) {
+        const row=element('div');
+        const up=a.status==='Up';
+        const ready=up&&a.hostIp&&!a.hostIp.startsWith('169.254.');
+        const label=a.status==='Disabled'?'Отключён в Windows':a.status==='Disconnected'?
+            (a.wired?'LAN-кабель не подключён':'Нет подключения'):!up?'Инициализация':
+            !a.hostIp?'Ожидание IPv4':!ready?'Автоадрес · нет DHCP':!a.ip?'Нет частного шлюза':'Подключено';
+        row.className='adapter '+(ready?'online':up?'waiting':'');
+        const part=(name,value)=>{
+            const cell=element('span');
+            cell.append(element('small',name),value);
+            row.append(cell);
+        };
+        part(a.name,label);
+        if(up) {
+            part(a.dhcp?'IPv4 · DHCP':'IPv4 ноутбука',a.hostIp||'—');
+            part('Скорость линии',a.speed>0?a.speed+' Мбит/с':'—');
+            part('Шлюз',a.ip||'—');
+            part('MAC шлюза',a.mac||'—');
+            if(a.mac) {
+                const brand=element('div');
+                brand.className='brand';
+                const path=icons[(a.vendor||'').toLowerCase().replace('-','')];
+                if(path) {
+                    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+                    const mark=document.createElementNS(svg.namespaceURI,'path');
+                    svg.setAttribute('viewBox','0 0 24 24');
+                    mark.setAttribute('d',path);
+                    svg.append(mark);
+                    brand.append(svg);
+                }
+                const text=element('span');
+                text.append(element('small','По MAC'),a.vendor||'Неизвестно');
+                brand.append(text);
+                row.append(brand);
+            }
+        }
+        $('adapters').append(row);
+    }
+}
 function networkControls() {
     const locked=searching||mode==='record'||mode==='play';
     for(const key of ['ip','routes','refresh']) $(key).disabled=locked;
+    $('manualOpen').disabled=locked;
     for(const key of ['play','record','append','sync','update']) $(key).disabled=searching;
 }
 function chooseRoute() {
     const ip=$('routes').value;
+    if($('ip').value!==ip) resetManual();
     $('ip').value=ip;
     $('networkInfo').textContent=!ip?'Выбери шлюз или введи адрес вручную.':
         [...$('routes').options].filter(o=>o.value===ip).length>1?
             'Одинаковый IP на нескольких адаптерах. Отключи лишнее подключение перед запуском.':
             'Проверь адрес подключённого роутера.';
 }
-function updateRoutes({routes,failed}) {
+function updateRoutes({routes,failed,auto}) {
+    renderAdapters(routes);
+    if(auto&&(mode==='play'||mode==='record')) {pendingRoutes={routes,auto};return;}
+    pendingRoutes=null;
+    routes=routes.filter(a=>a.ip);
+    if(manualMac&&!routes.some(a=>a.mac===manualMac&&a.ip===$('ip').value)) resetManual();
     searching=false;
     networkControls();
     const wired=routes.filter(g=>g.wired);
     const preferred=wired.length===1?wired[0]:routes.length===1?routes[0]:null;
     $('routes').replaceChildren(new Option('Выбери шлюз',''),...routes.map(g=>new Option(g.name+' · '+g.ip,g.ip)));
     show('routes',!!routes.length);
+    if(auto&&pinned) {
+        $('routes').value=$('ip').value;
+        $('networkInfo').textContent='Адрес выбран вручную. Нажми «Обновить шлюз» для автовыбора.';
+        return;
+    }
     if(!routes.length) {
         $('ip').value='';
         $('networkInfo').textContent=(failed?'Ошибка поиска шлюза.':'Шлюз не найден.')+' Проверь подключение или введи адрес вручную.';
@@ -73,14 +133,19 @@ function updateRoutes({routes,failed}) {
     $('routes').selectedIndex=preferred?routes.indexOf(preferred)+1:0;
     chooseRoute();
 }
-$('routes').onchange=chooseRoute;
-$('ip').oninput=()=>{$('routes').selectedIndex=0;$('networkInfo').textContent='Адрес введён вручную.';};
+$('routes').onchange=()=>{pinned=true;chooseRoute();};
+$('ip').oninput=()=>{resetManual();pinned=true;$('routes').selectedIndex=0;$('networkInfo').textContent='Адрес введён вручную.';};
 $('refresh').onclick=()=>{
+    pinned=false;
     searching=true;
     networkControls();
     $('networkInfo').textContent='Поиск шлюза…';
     send('refresh');
 };
+$('manualOpen').onclick=()=>send('manualOpen',{ip:$('ip').value.trim()});
+$('fillManual').onclick=()=>send('fillManual',{ip:$('ip').value.trim(),password:$('manualPwd').value,remember:$('rememberManual').checked});
+$('forgetManual').onclick=()=>send('forget',{mac:manualMac});
+$('forget').onclick=()=>send('forget',{id});
 const selected = () => items.find(item=>item.id===id);
 function status(text,style='') {
     $('status').textContent=text;
@@ -90,6 +155,9 @@ function screen(next) {
     mode=next;
     const home=mode==='home', editing=mode==='edit', recording=mode==='record';
     show('home',home);
+    show('manualOpen',home);
+    if(!home) resetManual();
+    if((home||editing)&&pendingRoutes) updateRoutes(pendingRoutes);
     show('tools',home);
     show('tenda',home);
     show('runner',mode==='play'||(home && !!selected()));
@@ -112,6 +180,8 @@ function screen(next) {
     $('name').disabled=recording;
     for(const input of $('params').querySelectorAll('input,button')) input.disabled=!home;
     $('same').disabled=!home;
+    $('remember').disabled=!home;
+    $('forget').disabled=!home;
 }
 function home() {
     $('library').replaceChildren(...items.map(item=>new Option(item.name,item.id)));
@@ -119,6 +189,8 @@ function home() {
     $('library').value=id||'';
     $('params').replaceChildren();
     $('same').checked=false;
+    $('remember').checked=false;
+    show('forget',false);
     show('shared',false);
     $('timing').replaceChildren();
     screen('home');
@@ -127,6 +199,8 @@ function home() {
     if (!s) return;
     $('title').textContent=s.name+' · шагов '+s.steps.length;
     const keys=new Set(s.steps.filter(step=>step.action==='fill').map(step=>step.field));
+    show('memory',keys.size>0);
+    if(keys.size) send('recall',{id});
     show('shared',keys.has('ADMIN_PASSWORD')&&keys.has('WIFI_PASSWORD'));
     for(const key of keys) {
         const group=element('div');
@@ -262,7 +336,8 @@ $('play').onclick=()=>{
     $('timing').replaceChildren();
     screen('play');
     status('Открываем страницу роутера…');
-    send('play',{ip:$('ip').value.trim(),id,values});
+    show('forget',$('remember').checked);
+    send('play',{ip:$('ip').value.trim(),id,values,remember:$('remember').checked,same:$('same').checked});
 };
 for(const action of ['resume','reopen']) $(action).onclick=()=>{
     show('resume',false);
@@ -272,6 +347,37 @@ for(const action of ['resume','reopen']) $(action).onclick=()=>{
 for(const type of ['setup','wan']) $(type).onclick=()=>send(type);
 function receive(m) {
     switch(m.type) {
+        case 'manualStatus':
+            if(m.error) {status(m.message,'error');break;}
+            if(m.opened) {
+                manualMac=m.mac;
+                show('manualPanel',true);
+                $('rememberManual').disabled=!manualMac;
+                $('manualNote').textContent=manualMac?'Сохранение только для '+manualMac:'Для запоминания нужен однозначный MAC шлюза. Обнови шлюз после входа.';
+            }
+            $('manualPwd').value='';
+            $('manualPwd').placeholder=m.saved?'Пароль сохранён':'Пароль администратора';
+            $('rememberManual').checked=m.saved;
+            show('forgetManual',m.saved);
+            status(m.message,'ok');
+            break;
+        case 'forgotten':
+            if(m.mac) resetManual();
+            else if(m.id===id) home();
+            status('Сохранённые параметры удалены с этого ПК.','ok');
+            break;
+        case 'recalled':
+            if(id!==m.id||!m.data||mode!=='home') break;
+            for(const input of $('params').querySelectorAll('input')) {
+                if(!input.value) input.value=m.data.values[input.dataset.key]||'';
+            }
+            $('remember').checked=true;
+            show('forget',true);
+            if(!$('shared').hidden&&m.data.same) {
+                $('same').checked=true;
+                $('same').onchange();
+            }
+            break;
         case 'available':
             if(m.finished) busyState(false);
             $('updates').textContent=m.offline?'Не удалось проверить обновление на Яндекс Диске.':
@@ -307,6 +413,7 @@ function receive(m) {
             id=m.id;
             home();
             if(m.skipped) status('Пропущено повреждённых сценариев: '+m.skipped,'error');
+            if(m.readable===false) status('Windows не удалось расшифровать локальные параметры.','error');
             if(m.type==='saved') status('Сценарий сохранён.','ok');
             break;
         case 'step':
@@ -343,3 +450,13 @@ function receive(m) {
 }
 window.exchange=messages=>{messages.forEach(receive);return queue.shift()||null;};
 send('reload');
+
+// Vector paths from Simple Icons (https://simpleicons.org).
+const icons={
+    "keenetic": "M15.718 10.188 24 2.376h-6.588L9.788 9.812H4.33V2.376H0v19.248h4.33V14.14h7.623c3.2 0 5.412.706 6.588 2.07.706.8 1.035 1.883 1.035 3.248v2.165h4.33v-2.165c0-2.353-.706-4.424-2.07-6.024-1.46-1.647-3.483-2.776-6.118-3.247",
+    "xiaomi": "M12 0C8.016 0 4.756.255 2.493 2.516.23 4.776 0 8.033 0 12.012c0 3.98.23 7.235 2.494 9.497C4.757 23.77 8.017 24 12 24c3.983 0 7.243-.23 9.506-2.491C23.77 19.247 24 15.99 24 12.012c0-3.984-.233-7.243-2.502-9.504C19.234.252 15.978 0 12 0zM4.906 7.405h5.624c1.47 0 3.007.068 3.764.827.746.746.827 2.233.83 3.676v4.54a.15.15 0 0 1-.152.147h-1.947a.15.15 0 0 1-.152-.148V11.83c-.002-.806-.048-1.634-.464-2.051-.358-.36-1.026-.441-1.72-.458H7.158a.15.15 0 0 0-.151.147v6.98a.15.15 0 0 1-.152.148H4.906a.15.15 0 0 1-.15-.148V7.554a.15.15 0 0 1 .15-.149zm12.131 0h1.949a.15.15 0 0 1 .15.15v8.892a.15.15 0 0 1-.15.148h-1.949a.15.15 0 0 1-.151-.148V7.554a.15.15 0 0 1 .151-.149zM8.92 10.948h2.046c.083 0 .15.066.15.147v5.352a.15.15 0 0 1-.15.148H8.92a.15.15 0 0 1-.152-.148v-5.352a.15.15 0 0 1 .152-.147Z",
+    "tplink": "M15.185 0C10.218 0 6.25 3.984 6.25 8.903V10.8h4.99V8.903c0-2.135 1.736-3.863 3.946-3.863 2.187 0 3.708 1.536 3.708 3.815 0 2.257-1.64 3.912-3.827 3.912h-1.878v5.039h1.878c4.874 0 8.819-4.007 8.819-8.952C23.885 3.72 20.2 0 15.185 0zM.115 12.6v4.103c0 .624.523 1.248 1.236 1.248h4.753v4.801c0 .624.523 1.248 1.236 1.248h4.065V12.6Z",
+    "mikrotik": "M23.041 6.188a1.404 1.404 0 0 0-.218-.36c-.24-.296-.634-.586-1.14-.864l-4.052-2.22L13.576.519C13.074.243 12.61.065 12.22.013A1.772 1.772 0 0 0 12 0c-.432 0-.974.192-1.576.52L6.37 2.74 2.317 4.96c-.504.279-.9.569-1.14.867a1.59 1.59 0 0 0-.122.17 1.654 1.654 0 0 0-.096.19c-.15.348-.22.816-.22 1.368v8.887c0 .66.1 1.2.316 1.558.216.356.66.706 1.262 1.036l4.054 2.22 4.053 2.223c.504.276.966.456 1.36.506.145.02.291.02.436 0 .39-.05.852-.228 1.356-.506l8.107-4.443c.6-.33 1.046-.68 1.262-1.036.036-.06.068-.123.096-.188.15-.348.22-.818.22-1.37V7.556c0-.552-.07-1.02-.22-1.368zM7.233 16.618c0 .2-.218.33-.396.233l-1.45-.796a1.066 1.066 0 0 1-.552-.934v-4.296c0-.2.216-.33.394-.235l1.728.947a.53.53 0 0 1 .276.468v4.612zm11.934-1.497c0 .39-.213.748-.554.936l-1.45.794a.266.266 0 0 1-.394-.234v-5.692c0-.2-.217-.33-.395-.232l-2.62 1.434c-.34.187-.552.545-.552.934v5.646a.532.532 0 0 1-.278.468l-.41.224c-.32.176-.707.176-1.026 0l-.408-.224a.532.532 0 0 1-.278-.468v-5.646c0-.389-.212-.747-.552-.934L4.835 9.16v-.28c0-.388.212-.746.552-.934l.6-.328a1.064 1.064 0 0 1 1.022 0l4.48 2.452c.318.176.704.176 1.021 0l2.07-1.134a.266.266 0 0 0 0-.468L9.932 5.922a.266.266 0 0 1 0-.468l1.556-.852c.32-.176.707-.176 1.026 0l6.1 3.34c.342.188.554.547.553.936v6.243z",
+    "huawei": "M3.67 6.14S1.82 7.91 1.72 9.78v.35c.08 1.51 1.22 2.4 1.22 2.4 1.83 1.79 6.26 4.04 7.3 4.55 0 0 .06.03.1-.01l.02-.04v-.04C7.52 10.8 3.67 6.14 3.67 6.14zM9.65 18.6c-.02-.08-.1-.08-.1-.08l-7.38.26c.8 1.43 2.15 2.53 3.56 2.2.96-.25 3.16-1.78 3.88-2.3.06-.05.04-.09.04-.09zm.08-.78C6.49 15.63.21 12.28.21 12.28c-.15.46-.2.9-.21 1.3v.07c0 1.07.4 1.82.4 1.82.8 1.69 2.34 2.2 2.34 2.2.7.3 1.4.31 1.4.31.12.02 4.4 0 5.54 0 .05 0 .08-.05.08-.05v-.06c0-.03-.03-.05-.03-.05zM9.06 3.19a3.42 3.42 0 00-2.57 3.15v.41c.03.6.16 1.05.16 1.05.66 2.9 3.86 7.65 4.55 8.65.05.05.1.03.1.03a.1.1 0 00.06-.1c1.06-10.6-1.11-13.42-1.11-13.42-.32.02-1.19.23-1.19.23zm8.299 2.27s-.49-1.8-2.44-2.28c0 0-.57-.14-1.17-.22 0 0-2.18 2.81-1.12 13.43.01.07.06.08.06.08.07.03.1-.03.1-.03.72-1.03 3.9-5.76 4.55-8.64 0 0 .36-1.4.02-2.34zm-2.92 13.07s-.07 0-.09.05c0 0-.01.07.03.1.7.51 2.85 2 3.88 2.3 0 0 .16.05.43.06h.14c.69-.02 1.9-.37 3-2.26l-7.4-.25zm7.83-8.41c.14-2.06-1.94-3.97-1.94-3.98 0 0-3.85 4.66-6.67 10.8 0 0-.03.08.02.13l.04.01h.06c1.06-.53 5.46-2.77 7.28-4.54 0 0 1.15-.93 1.21-2.42zm1.52 2.14s-6.28 3.37-9.52 5.55c0 0-.05.04-.03.11 0 0 .03.06.07.06 1.16 0 5.56 0 5.67-.02 0 0 .57-.02 1.27-.29 0 0 1.56-.5 2.37-2.27 0 0 .73-1.45.17-3.14z",
+    "asus": "M23.904 10.788V9.522h-4.656c-.972 0-1.41.6-1.482 1.182v.018-1.2h-1.368v1.266h1.362zm-6.144.456l-1.368-.078v1.458c0 .456-.228.594-1.02.594H14.28c-.654 0-.93-.186-.93-.594v-1.596l-1.386-.102v1.812h-.03c-.078-.528-.276-1.14-1.596-1.23L6 11.22c0 .666.474 1.062 1.218 1.14l3.024.306c.24.018.414.09.414.288 0 .216-.18.24-.456.24H5.946V11.22l-1.386-.09v3.348h5.646c1.26 0 1.662-.654 1.722-1.2h.03c.156.864.912 1.2 2.19 1.2h1.41c1.494 0 2.202-.456 2.202-1.524zm4.398.258l-4.338-.258c0 .666.438 1.11 1.182 1.17l3.09.24c.24.018.384.078.384.276 0 .186-.168.258-.516.258h-4.212v1.29h4.302c1.356 0 1.95-.474 1.95-1.554 0-.972-.534-1.338-1.842-1.422zm-10.194-1.98h1.386v1.266h-1.386zM3.798 11.07l-1.506-.15L0 14.478h1.686zm7.914-1.548h-4.23c-.984 0-1.416.612-1.518 1.2v-1.2H3.618c-.33 0-.486.102-.642.33l-.648.936h9.384Z"
+};

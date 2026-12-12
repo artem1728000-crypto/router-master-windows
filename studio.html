@@ -28,6 +28,13 @@ header button{color:#102b46}#routes{max-width:100%}#network{margin-bottom:12px}
 #remove,#confirmDelete{color:#ab3026}.step select{max-width:100%;padding:6px}
 dialog{border:1px solid #dae2ec;border-radius:14px;color:inherit;max-width:min(460px,90vw);overflow-wrap:anywhere}
 dialog::backdrop{background:#102b4666}
+#adapters{display:grid;gap:7px;margin-bottom:12px}
+.adapter{background:white;border:1px solid #d8e3ed;border-left:4px solid #9fadb9;border-radius:9px;padding:10px 14px;display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.adapter.online{border-left-color:#00806b}.adapter.waiting{border-left-color:#db9527}
+.adapter span{display:grid;font-size:14px;font-weight:600}.adapter small{font-size:12px;font-weight:400}
+.adapter svg{stroke:none;fill:currentColor;width:26px;height:26px}.brand{display:flex;align-items:center;gap:7px;margin-left:auto;color:#205883}
+#manualPanel{background:#fff;border-radius:10px;padding:12px;margin-bottom:12px}
+#manualOpen{margin-left:auto}
 </style>
 <header><div><svg viewBox="0 0 32 32"><path d="M5 19V6M27 19V6M3 19H29V27H3ZM8 23h1m4 0h1M11 10Q16 5 21 10M14 13Q16 11 18 13"/></svg>
 <strong>Мастер роутеров</strong><label for="ip">Шлюз · HTTP</label><input id="ip" autocomplete="off">
@@ -48,7 +55,14 @@ dialog::backdrop{background:#102b4666}
 <div class="row"><button type="button" id="closePair">Отмена</button><button class="primary">Подключить</button></div></form></dialog>
 <dialog id="install"><h2>Обновление с Яндекс Диска</h2><p>Если есть новая версия, мастер проверит архив, закроет окно, сохранит резервную копию и перезапустится. Сценарии останутся на месте.</p>
 <div class="row"><button id="skipUpdate">Отмена</button><button id="getUpdate" class="primary">Проверить и установить</button></div></dialog>
-<div id="network" class="row"><select hidden id="routes" aria-label="Найденные шлюзы"></select><small id="networkInfo" role="status">Поиск шлюза…</small></div>
+<div id="adapters"></div>
+<div id="network" class="row"><select hidden id="routes" aria-label="Найденные шлюзы"></select><small id="networkInfo" role="status">Поиск шлюза…</small><button class="primary" id="manualOpen">Ручные настройки ↗</button></div>
+<div id="manualPanel" class="row" hidden>
+<input id="manualPwd" type="password" placeholder="Пароль администратора" autocomplete="new-password">
+<label><input type="checkbox" id="rememberManual"> Запомнить для этого MAC</label>
+<button id="fillManual">Подставить пароль</button><button id="forgetManual">Забыть пароль</button>
+<small id="manualNote"></small>
+</div>
 <div id="status" role="status">Загрузка сценариев…</div>
 <section id="home" hidden>
 <h2>Мои роутеры</h2>
@@ -67,6 +81,7 @@ dialog::backdrop{background:#102b4666}
 <h2 id="title"></h2>
 <div class="row" id="params"></div>
 <p id="shared" hidden><label><input type="checkbox" id="same"> Использовать пароль Wi-Fi для входа в настройки роутера</label></p>
+<div class="row" id="memory"><label><input id="remember" type="checkbox"> Запомнить параметры этого сценария на ПК</label><button id="forget">Забыть параметры</button></div>
 <div class="row"><button class="primary" id="play">Запустить настройку</button><button id="edit">Изменить шаги</button><button id="resume" hidden>Продолжить</button><button id="cancel" hidden>Остановить</button></div>
 <button id="reopen" hidden>Открыть шлюз заново и продолжить</button>
 <div id="timing"></div>

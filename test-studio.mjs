@@ -5,7 +5,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {run} from './studio.mjs';
-import {connect} from './chrome.mjs';
+import {connect,vendorFor} from './chrome.mjs';
+assert.equal(vendorFor('D4:9C:53:01:02:03'),'Netcraze');
+assert.equal(vendorFor('00:0C:42:AB:CD:EF'),'MikroTik');
+assert.equal(vendorFor('02:0C:42:AB:CD:EF'),'');
 import {validate,play} from './scenario.mjs';
 
 const step={action:'click',page:47,kind:'button:submit',selector:'#save',label:'OK',delay:0,timeout:150};
@@ -67,6 +70,7 @@ async function test(ui,targets) {
         await exec("$('refresh').click()");
         await wait(()=>exec("!$('refresh').disabled"));
         assert.equal(await exec("$('ip').value"),'192.168.10.1');
+        assert(await exec("$('adapters').textContent.includes('2500 Мбит/с') && $('adapters').textContent.includes('LAN-кабель не подключён') && !!document.querySelector('.brand svg')"));
         await exec("$('new').click(); $('name').value='Demo'; $('record').click()");
         const tab=await wait(async()=> (await targets()).find(t=>t.url===fixture+'/'));
         page=await connect(tab.webSocketDebuggerUrl);
@@ -104,20 +108,37 @@ async function test(ui,targets) {
         assert.equal(await exec("document.querySelectorAll('#params input').length"),2);
         await exec("$('same').click()");
         assert(await exec("$('params').firstChild.hidden"));
-        await exec("$('same').click(); $('params').querySelector('input').value='new-secret'; $('params').querySelectorAll('input')[1].value='wifi-test'; $('play').click()");
+        await exec("$('same').click(); $('params').querySelector('input').value='new-secret'; $('params').querySelectorAll('input')[1].value='wifi-test'; $('remember').click(); $('play').click()");
         await wait(()=>exec("!$('resume').hidden"));
         await exec("$('resume').click()");
         await wait(()=>exec("$('status').textContent.includes('проверка пройдена')"));
         assert.equal(await exec("$('timing').children.length"),8);
+        await exec("home()");
+        await wait(()=>exec("$('remember').checked && $('params').querySelector('input').value==='new-secret'"));
+        assert(!(await readFile(join(folder,'local-settings.bin'),'utf8')).includes('new-secret'));
         await exec("$('same').click(); $('play').click()");
         await wait(()=>exec("!$('resume').hidden"));
         await exec("$('resume').click()");
         await wait(()=>exec("$('status').textContent.includes('проверка пройдена')"));
         await exec("$('remove').click(); $('keep').click()");
-        assert.equal((await readdir(folder)).length,1);
+        assert.equal((await readdir(folder)).filter(f=>f.endsWith('.json')).length,1);
         await exec("$('remove').click(); $('confirmDelete').click()");
         await wait(()=>exec("items.length===0 && $('remove').hidden"));
-        assert.equal((await readdir(folder)).length,0);
+        assert.equal((await readdir(folder)).filter(f=>f.endsWith('.json')).length,0);
+        await exec("$('manualOpen').click()");
+        await wait(()=>exec("!$('manualPanel').hidden"));
+        const manualTab=await wait(async()=> (await targets()).find(t=>t.url===fixture+'/'));
+        page=await connect(manualTab.webSocketDebuggerUrl);
+        await evaluate(page,'repeatPwd.hidden=true;wifiPwd.hidden=true');
+        await exec("$('manualPwd').value='manual-test';$('rememberManual').click();$('fillManual').click()");
+        await wait(()=>exec("!$('forgetManual').hidden"));
+        assert(await evaluate(page,"pwd.value==='manual-test'"));
+        await evaluate(page,"pwd.value=''");
+        await exec("$('fillManual').click()");
+        await wait(()=>evaluate(page,"pwd.value==='manual-test'"));
+        await exec("$('forgetManual').click()");
+        await wait(()=>exec("$('manualPanel').hidden"));
+        console.log('Адаптеры, MAC, ручной вход, DPAPI и восстановление параметров — OK');
         console.log('Chrome: смена шлюза, запись, раздельные и общие пароли, подтверждение и отмена удаления — OK');
     } catch(e) {
         console.error(await exec("[$('status').textContent,mode,steps.map(s=>s.action)]").catch(()=>null));
@@ -131,7 +152,9 @@ try {
     let result;
     const routes=[{ip:'192.168.1.1',name:'Wi-Fi',wired:false}];
     let scans=0;
-    const gateways=()=>++scans===1?routes:[...routes,{ip:'192.168.10.1',name:'Ethernet',wired:true}];
+    const gateways=()=>++scans===1?routes:[...routes,{ip:'192.168.10.1',name:'Ethernet',wired:true,
+        speed:2500,hostIp:'192.168.10.10',mac:'50:FF:20:01:02:03',vendor:'Keenetic',status:'Up'},
+        {name:'LAN',wired:true,status:'Disconnected',ip:''}];
     await run({fixture,folder,gateways,ready:(ui,targets)=>{result=test(ui,targets).catch(e=>e);}});
     process.exitCode=0;
     const failure=await result;

@@ -4,7 +4,7 @@ import { writeFile, readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { validate } from './scenario.mjs';
 
-export const version='1.2.0';
+export const version='1.3.0';
 export const disk='https://disk.yandex.ru/d/zhfI23icB0P3lQ';
 export const repository='artem1728000-crypto/router-master-windows';
 const repo='router-master-scenarios';
@@ -29,7 +29,7 @@ function execute(program,args,input='') {
 }
 
 // Keep the passphrase out of command lines, repository files and Chrome storage.
-async function protect(value,decode=false) {
+export async function protect(value,decode=false) {
     const script=String.raw`
         $ErrorActionPreference='Stop'
         Add-Type -AssemblyName System.Security

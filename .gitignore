@@ -7,4 +7,5 @@ node.exe
 .stage-*/
 scenarios/
 sync.config
+local-settings.bin
 *.enc

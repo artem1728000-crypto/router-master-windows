@@ -1,34 +1,78 @@
-import { spawn, execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, writeFile, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { existsSync } from 'node:fs';
-import { synchronize, markDeletion, update, version, repository } from './cloud.mjs';
+import { synchronize, markDeletion, update, version, repository, protect } from './cloud.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { connect, findChrome, until, validGateway } from './chrome.mjs';
+import { connect, findChrome, until, validGateway, vendorFor } from './chrome.mjs';
 import { pageAction, play, validate } from './scenario.mjs';
 
 const dashboard = new URL('./studio.html',import.meta.url).href;
 const library = new Map();
 
-export async function readGateways() {
+export function networkReader() {
     const script = `
         $ErrorActionPreference='Stop'
         [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
-        $list = @(foreach ($c in Get-NetIPConfiguration) {
-            if ($c.NetAdapter.Status -ne 'Up') { continue }
-            $wired = [int]$c.NetAdapter.InterfaceType -eq 6 -and [int]$c.NetAdapter.NdisPhysicalMedium -notin @(1,9)
-            foreach ($route in $c.IPv4DefaultGateway) {
-                [pscustomobject]@{ip=$route.NextHop; name=$c.InterfaceAlias; wired=$wired}
+        while ($null -ne [Console]::ReadLine()) {
+        $adapters = Get-NetAdapter -Physical
+        $ips = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue
+        $routes = Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue
+        $neighbors = Get-NetNeighbor -AddressFamily IPv4 -ErrorAction SilentlyContinue
+        $list = @(foreach ($c in $adapters) {
+            $idx = $c.ifIndex
+            $up = $c.Status -eq 'Up'
+            $wired = [int]$c.InterfaceType -eq 6 -and [int]$c.NdisPhysicalMedium -notin @(1,9)
+            $addr = $ips | Where-Object { $_.InterfaceIndex -eq $idx -and $_.AddressState -eq 'Preferred' } |
+                Sort-Object { $_.IPAddress -like '169.254.*' } | Select-Object -First 1
+            $hops = @($routes | Where-Object { $up -and $_.InterfaceIndex -eq $idx } | Select-Object -ExpandProperty NextHop -Unique)
+            if (!$hops.Count) { $hops = @('') }
+            foreach ($hop in $hops) {
+                $neighbor = $neighbors | Where-Object { $hop -and $_.InterfaceIndex -eq $idx -and $_.IPAddress -eq $hop -and
+                    $_.State -notin @('Unreachable','Incomplete') } | Select-Object -First 1
+                [pscustomobject]@{ip=$hop; name=$c.Name; wired=$wired; index=$idx; status=[string]$c.Status
+                    hostIp=$(if($up){[string]$addr.IPAddress}else{''}); speed=$(if($up){[math]::Round($c.ReceiveLinkSpeed/1000000,1)}else{0})
+                    mac=$neighbor.LinkLayerAddress; dhcp=($addr.PrefixOrigin -eq 'Dhcp')}
             }
         })
-        ConvertTo-Json -InputObject $list -Compress`;
-    const {stdout} = await promisify(execFile)('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],
-        {windowsHide:true,timeout:15000});
-    return JSON.parse(stdout.trim()).filter(g=>validGateway(g.ip));
+        [Console]::WriteLine((ConvertTo-Json -InputObject $list -Compress))
+        }`;
+    let worker;
+    function close() {
+        worker?.proc.kill();
+        worker=null;
+    }
+    async function read() {
+        if(!worker) {
+            const proc=spawn('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],
+                {windowsHide:true,stdio:['pipe','pipe','ignore']});
+            proc.on('error',()=>{});
+            proc.stdin.on('error',()=>{});
+            const lines=createInterface({input:proc.stdout,crlfDelay:Infinity});
+            worker={proc,iterator:lines[Symbol.asyncIterator]()};
+        }
+        const timeout=setTimeout(close,15000);
+        try {
+            worker.proc.stdin.write('read\n');
+            const {value}=await worker.iterator.next();
+            return parseAdapters(JSON.parse(value));
+        } catch(e) {
+            close();
+            throw e;
+        } finally {clearTimeout(timeout);}
+    }
+    return {read,close};
+}
+function parseAdapters(list) {
+    return list.map(g=>{
+        const mac=/^([0-9A-F]{2}-){5}[0-9A-F]{2}$/i.test(g.mac)&&!['00-00-00-00-00-00','FF-FF-FF-FF-FF-FF'].includes(g.mac)?
+            g.mac.toUpperCase().replaceAll('-',':'):'';
+        return {...g,ip:validGateway(g.ip)?g.ip:'',mac,vendor:vendorFor(mac)};
+    });
 }
 
 async function load(folder) {
@@ -53,7 +97,9 @@ async function save(folder, id, data) {
     return id;
 }
 
-export async function run({folder,fixture,ready,gateways=readGateways}={}) {
+export async function run({folder,fixture,ready,gateways}={}) {
+    const network=networkReader();
+    gateways??=network.read;
     folder ??= join(process.env.LOCALAPPDATA,'RouterMaster','scenarios');
     const skipped = await load(folder);
     const config=join(folder,'sync.config');
@@ -63,7 +109,7 @@ export async function run({folder,fixture,ready,gateways=readGateways}={}) {
     const browser = spawn(chrome,[...(fixture?['--headless=new']:[]),'--user-data-dir='+profile,'--remote-debugging-port=0',
         '--remote-debugging-address=127.0.0.1','--no-first-run','--disable-sync',
         '--no-default-browser-check','--window-size=1040,840','--app='+dashboard],{stdio:'ignore'});
-    let ui, session, control, context, closed = false;
+    let ui, session, control, context, manual, poll, closed = false;
     browser.once('exit',()=>{ closed = true; });
     browser.once('error',()=>{ closed = true; });
     function stop() {
@@ -97,10 +143,77 @@ export async function run({folder,fixture,ready,gateways=readGateways}={}) {
             if (['manual','error','done'].includes(type)) ui.call('Page.bringToFront').catch(()=>{});
         }
         const list = () => [...library].map(([id,s])=>({id,...s}));
-        async function refresh() {
-            try { send('gateways',{routes:await gateways()}); }
-            catch { send('gateways',{routes:[],failed:true}); }
+        let adapters=[],scan;
+        async function refresh(auto=false) {
+            try {
+                scan??=Promise.resolve().then(gateways).finally(()=>{scan=null;});
+                const routes=await scan;
+                if(!auto||JSON.stringify(routes)!==JSON.stringify(adapters)) send('gateways',{routes,auto});
+                adapters=routes;
+            } catch {
+                if(!auto||adapters.length) send('gateways',{routes:[],failed:true,auto});
+                adapters=[];
+            }
         }
+        const prefs=join(folder,'local-settings.bin');
+        let remembered={};
+        let readable=true;
+        if(existsSync(prefs)) {
+            try {remembered=JSON.parse(await protect(await readFile(prefs,'utf8'),true));}
+            catch { readable=false; }
+        }
+        async function remember(key,data) {
+            if(!readable&&!data) return;
+            if(!readable) throw Error('Windows не удалось открыть сохранённые параметры.');
+            const next={...remembered};
+            if(data) next[key]=data;
+            else if(Object.hasOwn(next,key)) delete next[key];
+            else return;
+            const temp=prefs+'.tmp';
+            await writeFile(temp,await protect(JSON.stringify(next)));
+            await rename(temp,prefs);
+            remembered=next;
+        }
+        async function manualWindow(command) {
+            if(!validGateway(command.ip)) throw Error('Проверь адрес шлюза.');
+            const origin=fixture||'http://'+command.ip;
+            const matches=adapters.filter(a=>a.ip===command.ip);
+            const mac=matches.length===1?matches[0].mac:'';
+            const key=mac?'router-'+mac:'';
+            if(command.type==='fillManual') {
+                if(!manual||manual.origin!==origin||manual.key!==key) throw Error('Открой ручные настройки заново для текущего шлюза.');
+                const password=command.password||remembered[key];
+                if(!password) throw Error('Введи пароль администратора.');
+                const result=await manual.client.call('Runtime.evaluate',{returnByValue:true,expression:
+                    '('+function fill(host,value) {
+                        if(location.origin!==host) return false;
+                        const fields=Array.from(document.querySelectorAll('input[type=password]')).filter(el=>
+                            !el.disabled&&!el.readOnly&&el.getClientRects().length&&getComputedStyle(el).visibility==='visible');
+                        if(fields.length!==1) return false;
+                        const el=fields[0];
+                        el.focus();
+                        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,value);
+                        for(const type of ['input','change']) el.dispatchEvent(new Event(type,{bubbles:true}));
+                        return true;
+                    }+')('+JSON.stringify(origin)+','+JSON.stringify(password)+')'});
+                if(!result.result.value) throw Error('На странице шлюза нужно одно видимое поле пароля. Введи пароль вручную.');
+                if(key) await remember(key,command.remember?password:null);
+                send('manualStatus',{saved:!!remembered[key],message:'Пароль подставлен. Подтверди вход в окне роутера.'});
+            } else {
+                if(manual?.origin!==origin||manual?.key!==key) {
+                    if(manual) await control.call('Target.disposeBrowserContext',{browserContextId:manual.context}).catch(()=>{});
+                    const {browserContextId}=await control.call('Target.createBrowserContext',{disposeOnDetach:true});
+                    const {targetId}=await control.call('Target.createTarget',{url:origin+'/',newWindow:true,browserContextId});
+                    const target=await until(async ()=>(await targets()).find(t=>t.id===targetId),'Окно недоступно.');
+                    const client=await connect(target.webSocketDebuggerUrl);
+                    manual={origin,key,targetId,client,context:browserContextId};
+                    client.onClose(()=>{if(manual?.client===client) manual=null;});
+                }
+                send('manualStatus',{opened:true,mac,saved:!!remembered[key],message:'Ручные настройки открыты. При необходимости подставь пароль из мастера.'});
+            }
+            if(manual) await control.call('Target.activateTarget',{targetId:manual.targetId});
+        }
+        if(!fixture) poll=setInterval(()=>{if(!scan) refresh(true);},2000);
         ready?.(ui,targets);
         async function open(command) {
             if (!validGateway(command.ip)) throw Error('Укажи частный IPv4-адрес без порта.');
@@ -112,6 +225,7 @@ export async function run({folder,fixture,ready,gateways=readGateways}={}) {
             if (scenario?.steps.some(s=>s.action==='fill' && typeof values[s.field] !== 'string'))
                 throw Error('Заполни параметры сценария.');
             if (session) throw Error('Сначала заверши текущий сеанс.');
+            if(!recording) await remember(command.id,command.remember?{values,same:command.same}:null);
             const current = session = {recording,origin,controller:new AbortController()};
             if (context) await control.call('Target.disposeBrowserContext',{browserContextId:context}).catch(()=>{});
             context = (await control.call('Target.createBrowserContext',{disposeOnDetach:true})).browserContextId;
@@ -171,7 +285,7 @@ export async function run({folder,fixture,ready,gateways=readGateways}={}) {
                     switch(command.type) {
                         case 'reload':
                             stop();
-                            send('init',{items:list(),skipped,version,repository,connected:connected()});
+                            send('init',{items:list(),skipped,version,repository,connected:connected(),readable});
                             if(!fixture) update(null).then(tag=>send('available',{tag})).catch(()=>send('available',{offline:true}));
                             await refresh();
                             break;
@@ -198,12 +312,27 @@ export async function run({folder,fixture,ready,gateways=readGateways}={}) {
                             }
                             break;
                         case 'refresh': await refresh(); break;
+                        case 'manualOpen': case 'fillManual':
+                            try {await manualWindow(command);}
+                            catch(e) {send('manualStatus',{error:true,message:e.message});}
+                            break;
+                        case 'recall':
+                            if(library.has(command.id)) send('recalled',{id:command.id,data:remembered[command.id]});
+                            break;
+                        case 'forget':
+                            try {
+                                if(command.mac && /^([A-F0-9]{2}:){5}[A-F0-9]{2}$/.test(command.mac)) await remember('router-'+command.mac,null);
+                                else if(library.has(command.id)) await remember(command.id,null);
+                                send('forgotten',{id:command.id,mac:command.mac});
+                            } catch(e) {send('manualStatus',{error:true,message:e.message});}
+                            break;
                         case 'delete': {
                             if (session || !library.has(command.id)) {
                                 send('deleteFailed');
                                 break;
                             }
                             try {
+                                await remember(command.id,null);
                                 if(connected()) await markDeletion(folder,command.id);
                                 await rm(join(folder,command.id+'.json'));
                                 library.delete(command.id);
@@ -243,6 +372,9 @@ export async function run({folder,fixture,ready,gateways=readGateways}={}) {
     } catch(error) {
         if (!closed || !ui) throw error;
     } finally {
+        clearInterval(poll);
+        network.close();
+        manual?.client.close();
         stop();
         await control?.call('Browser.close').catch(()=>{});
         control?.close();

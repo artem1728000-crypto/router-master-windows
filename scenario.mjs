@@ -1,8 +1,8 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
 // Runs in Chrome. Keep this function self-contained for CDP serialization.
-export function pageAction(origin, step, value) {
-    if (location.origin !== origin || window !== top) return false;
+export function pageAction(origin, step, value, options={}) {
+    if (location.origin !== origin || window !== top) return step?{reason:'origin'}:false;
     const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible';
     // Avoid persisting URLs, which may contain session IDs.
     let page = 0;
@@ -71,40 +71,69 @@ export function pageAction(origin, step, value) {
         }, true);
         return true;
     }
-    if (page !== step.page) return false;
-    const matches = [...document.querySelectorAll(step.selector)].filter(el=>visible(el) ||
+    // Keep document identity and a structural screen signature only for this run.
+    // No input values, raw URLs or screen text leave the page.
+    const controls=[...document.querySelectorAll('input,select,textarea,button,[role=button],h1,h2,h3,[role=heading]')].filter(visible);
+    let signature=0;
+    const shape=location.pathname+location.hash+controls.map(el=>
+        [kind(el),el.id,el.name,el.matches('button,h1,h2,h3,[role=heading],[role=button]')?caption(el).slice(0,100):''].join('|')).join('\n');
+    for(const char of shape) signature=(31*signature+char.charCodeAt(0))|0;
+    const screen=performance.timeOrigin+'-'+signature;
+    const result=(reason,extra={})=>({reason,screen,page,...extra});
+    if(page!==step.page) return result('page');
+    if(document.readyState==='loading') return result('loading');
+    if(options.expected && options.expected!==screen) return result('moving');
+    if([...document.querySelectorAll('[aria-busy=true],[role=progressbar],.loading-mask,.el-loading-mask,.ant-spin-spinning')].some(visible))
+        return result('busy');
+    let matches = [...document.querySelectorAll(step.selector)].filter(el=>visible(el) ||
         (step.action==='toggle' || step.state!==undefined) && [...(el.labels||[])].some(visible));
-    if (matches.length !== 1) return false;
+    if(!matches.length && step.action==='click' && /^(далее|next)$/i.test(step.label)) {
+        matches=controls.filter(el=>kind(el)===step.kind && caption(el)===step.label);
+    }
+    if (matches.length!==1) return result(matches.length?'ambiguous':'missing');
     const el = matches[0];
-    if (kind(el) !== step.kind || (step.label && caption(el) !== step.label)) return false;
-    if (step.action === 'wait') return step.state === undefined || checked(el) === step.state;
-    if (el.matches(':disabled,[aria-disabled=true]') || el.closest('[inert],[aria-busy=true]')) return false;
+    if (kind(el) !== step.kind || (step.label && caption(el) !== step.label)) return result('different');
+    if (step.action === 'wait') return result(step.state === undefined || checked(el) === step.state?'ready':'state');
+    if (el.matches(':disabled,[aria-disabled=true]') || el.closest('[inert],[aria-busy=true]')) return result('disabled');
+    if(options.after===screen) return result('unchanged');
+    if(options.verify) {
+        const ok=step.action==='fill'?el.value===value:el.selectedOptions?.[0]?.text===step.option;
+        return result(ok?'ready':'reset');
+    }
+    if (el.readOnly && step.action==='fill') return result('disabled');
     if (step.action === 'click') {
         el.scrollIntoView({block:'center',behavior:'instant'});
         const rect = el.getBoundingClientRect();
-        if (!el.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2))) return false;
+        if (!el.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2))) return result('covered');
+    }
+    const retryable=step.action==='click' && /^(далее|next)$/i.test(step.label) &&
+        el.matches('button,[role=button]') && !el.form && !el.closest('form') &&
+        !document.querySelector('input:invalid') &&
+        ![...document.querySelectorAll('[role=alert],[aria-invalid=true],.error,.invalid-feedback')].some(visible);
+    if(options.probe) return result('ready',{retryable});
+    if(options.retry && !retryable) return result('unsafe');
+    if (step.action === 'click') {
         el.click();
     }
     else if (step.action === 'toggle') {
-        if (checked(el) === undefined) return false;
+        if (checked(el) === undefined) return result('different');
         if (checked(el) !== step.state) el.click();
     } else {
-        if (el.readOnly) return false;
         el.focus();
         if (step.action === 'select') {
             const options = [...el.options].filter(o => o.text === step.option && !o.disabled);
-            if (options.length !== 1) return false;
+            if (options.length !== 1) return result('option');
             el.selectedIndex = options[0].index;
         } else {
             const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value')?.set;
-            if (!setter) return false;
+            if (!setter) return result('different');
             setter.call(el,value);
         }
         el.dispatchEvent(new Event('input',{bubbles:true}));
         el.dispatchEvent(new Event('change',{bubbles:true}));
         el.blur();
     }
-    return true;
+    return result('ready',{retryable});
 }
 
 export function validate(scenario) {
@@ -141,31 +170,123 @@ export function validate(scenario) {
     return {version:1,name:scenario.name.trim(),steps};
 }
 
-export async function play(client, origin, scenario, values, signal, report, manual) {
-    async function perform(step) {
-        const value = step.action === 'fill' ? values[step.field] : undefined;
-        const expression = '(' + pageAction + ')(' + JSON.stringify(origin) + ',' +
-            JSON.stringify(step) + ',' + JSON.stringify(value) + ')';
-        const end = Date.now() + step.timeout;
-        do {
-            signal.throwIfAborted();
-            const response = await client.call('Runtime.evaluate',{expression,returnByValue:true});
-            if (response.exceptionDetails) throw Error('Страница отклонила действие.');
-            if (response.result.value === true) return;
-            await sleep(100,undefined,{signal});
-        } while (Date.now() < end);
-        throw Error('Элемент не готов или страница отличается. Проверь окно роутера.');
-    }
-    for (const [index,step] of scenario.steps.entries()) {
+const reasons={
+    origin:'Ожидаю страницу шлюза', page:'Открыта другая страница', loading:'Страница загружается',
+    moving:'Экран меняется', unchanged:'Ожидаю смену экрана', busy:'На странице индикатор загрузки',
+    ambiguous:'Найдено несколько элементов', missing:'Элемент пока не виден', different:'Изменилась подпись или тип элемента',
+    state:'Ожидаю нужное положение переключателя', disabled:'Элемент ещё не активен', reset:'Значение сброшено формой',
+    covered:'Кнопка перекрыта', option:'Нет нужного пункта списка', ready:'Элемент готов',
+    delay:'Пауза перед действием', verify:'Проверяю результат', repeat:'Повторяю переход «Далее»',
+    refill:'Повторяю ввод после сброса', check:'Проверяю экран', manual:'Ручная пауза'
+};
+
+export async function play(client, origin, scenario, values, signal, report, manual, recover, requestsPending=()=>false) {
+    const pause=ms=>sleep(ms,undefined,{signal});
+    async function inspect(step,options) {
         signal.throwIfAborted();
-        const start = Date.now();
-        report(index);
-        if (step.delay) await sleep(step.delay,undefined,{signal});
-        if (step.action === 'manual') await manual();
-        else {
-            await perform(step);
-            if (step.action === 'toggle') await perform({...step,action:'wait'});
+        const value=step.action==='fill'?values[step.field]:null;
+        const expression='('+pageAction+')(...'+JSON.stringify([origin,step,value,options])+')';
+        let response;
+        try { response=await client.call('Runtime.evaluate',{expression,returnByValue:true}); }
+        catch(error) {
+            // Only read-only probes are safe to repeat when navigation destroys a JS context.
+            if(options.probe) return {reason:'loading'};
+            throw error;
         }
+        if(response.exceptionDetails) throw Error('Страница отклонила действие. Проверь окно роутера.');
+        return response.result.value||{reason:'missing'};
+    }
+    let previous;
+    for(const [index,step] of scenario.steps.entries()) {
+        signal.throwIfAborted();
+        const start=Date.now();
+        let last='',lastAt=0;
+        function notify(reason,info={}) {
+            if(reason===last && Date.now()-lastAt<500) return;
+            last=reason;
+            lastAt=Date.now();
+            report(index,undefined,{reason,message:reasons[reason],elapsed:lastAt-start,
+                pageMatch:info.page===undefined?null:info.page===step.page});
+        }
+        notify(step.delay?'delay':'check');
+        while(Date.now()-start<step.delay) {
+            await pause(Math.min(500,Math.max(1,step.delay-(Date.now()-start))));
+            notify('delay');
+        }
+        if(step.action==='manual') {
+            notify('manual');
+            await manual();
+            previous=null;
+            report(index,Date.now()-start);
+            continue;
+        }
+        // A second identical button can still belong to the preceding wizard screen.
+        const after=previous && step.action==='click' && previous.step.selector===step.selector &&
+            previous.step.label===step.label ? previous.screen : undefined;
+        let end=Date.now()+step.timeout, stable, verify=false, refilled=false, completed, appliedScreen;
+        while(!completed) {
+            signal.throwIfAborted();
+            const target=verify&&step.action==='toggle'?{...step,action:'wait'}:step;
+            let info=await inspect(target,{probe:true,after,verify});
+            if(verify && step.action!=='toggle' && ['missing','page'].includes(info.reason) &&
+                info.screen!==appliedScreen && scenario.steps[index+1] && scenario.steps[index+1].action!=='manual') {
+                const next=await inspect(scenario.steps[index+1],{probe:true});
+                if(next.reason==='ready') {completed=info;break;}
+            }
+            if(previous && (requestsPending()||info.screen!==previous.screen||['busy','loading','covered','disabled','origin'].includes(info.reason)))
+                previous.retryable=false;
+            if(info.reason==='ready') {
+                if(verify||step.action==='wait') {
+                    completed=info;
+                    break;
+                }
+                if(stable===info.screen && stable!==undefined) {
+                    info=await inspect(step,{expected:stable,after});
+                    if(info.reason==='ready') {
+                        if(step.action==='click') {completed=info;break;}
+                        verify=true;
+                        appliedScreen=info.screen;
+                        end=Date.now()+step.timeout;
+                        notify('verify',info);
+                    }
+                } else {
+                    if(stable!==undefined) info={...info,reason:'moving'};
+                    stable=info.screen;
+                }
+            } else {
+                stable=undefined;
+                notify(info.reason,info);
+                if(info.reason==='reset' && step.action==='fill' && !refilled) {
+                    refilled=true;
+                    verify=false;
+                    notify('refill');
+                }
+                if(previous?.retryable && !verify && ['missing','page','unchanged'].includes(info.reason) &&
+                    Date.now()-previous.at>=2500) {
+                    previous.retryable=false;
+                    const check=await inspect(previous.step,{probe:true,expected:previous.screen});
+                    if(check.retryable) {
+                        const next=await inspect(step,{probe:true,after});
+                        if(!requestsPending() && next.reason===info.reason && next.screen===previous.screen) {
+                            notify('repeat',info);
+                            await inspect(previous.step,{expected:previous.screen,retry:true});
+                        }
+                    }
+                }
+            }
+            if(Date.now()>=end && (info.reason!=='ready'||!verify)) {
+                const message='Шаг '+(index+1)+' не готов. '+(reasons[info.reason]||'Проверь окно роутера')+'.';
+                if(!recover) throw Error(message);
+                await recover(message);
+                signal.throwIfAborted();
+                if(previous) previous.retryable=false;
+                end=Date.now()+step.timeout;
+                stable=undefined;
+                notify('check');
+            }
+            await pause(100);
+        }
+        previous=step.action==='click'?{...completed,step,at:Date.now()}:null;
         report(index,Date.now()-start);
     }
 }

@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, writeFile, rename, rm } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { existsSync } from 'node:fs';
+import { existsSync, appendFileSync, writeFileSync } from 'node:fs';
 import { synchronize, markDeletion, update, version, repository, protect } from './cloud.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { connect, findChrome, until, validGateway, vendorFor } from './chrome.mjs';
@@ -115,6 +115,7 @@ export async function run({folder,fixture,ready,gateways}={}) {
     function stop() {
         session?.controller.abort();
         session?.resume?.();
+        if(session?.badge) session.badge('Остановлено');
         session?.client?.close();
         session = null;
     }
@@ -256,21 +257,76 @@ export async function run({folder,fixture,ready,gateways}={}) {
                 await client.call('Page.addScriptToEvaluateOnNewDocument',{
                     worldName:'RouterRecorder',source:'('+pageAction+')('+JSON.stringify(origin)+')'});
             }
+            const pending=new Set();
+            if(!recording) {
+                client.listen(({method,params})=>{
+                    if(method==='Network.requestWillBeSent' && ['Document','XHR','Fetch'].includes(params.type))
+                        pending.add(params.requestId);
+                    if(method==='Network.loadingFinished'||method==='Network.loadingFailed') pending.delete(params.requestId);
+                });
+                await client.call('Network.enable');
+            }
             const page = await client.call('Page.navigate',{url:origin+'/'});
             if (page.errorText) throw Error('Шлюз недоступен. Проверь подключение.');
             if (recording) return;
-            const report = (index,ms) => send('progress',{index,ms});
-            const manual = () => new Promise(resolve=>{
-                send('manual');
+            const log=join(folder,'..','last-run.log');
+            let logging=!fixture;
+            if(logging) {
+                try {writeFileSync(log,'Router Master '+version+' · '+new Date().toISOString()+'\n');}
+                catch {logging=false;}
+            }
+            const trace=text=>{
+                if(!logging) return;
+                try {appendFileSync(log,new Date().toISOString()+' '+text+'\n');}
+                catch {logging=false;}
+            };
+            function badge(text) {
+                const expression='('+function display(host,message) {
+                    if(location.origin!==host||!document.documentElement) return;
+                    let box=document.getElementById('router-master-progress');
+                    if(!box) {
+                        box=document.createElement('div');
+                        box.id='router-master-progress';
+                        box.style.cssText='position:fixed;z-index:2147483647;left:10px;bottom:8px;max-width:80vw;pointer-events:none;background:#102b46;color:#fff;padding:7px 12px;border-radius:8px;font:13px/1.4 Segoe UI,sans-serif';
+                        document.documentElement.append(box);
+                    }
+                    box.textContent=message;
+                }+')('+JSON.stringify(origin)+','+JSON.stringify(text)+')';
+                client.call('Runtime.evaluate',{expression}).catch(()=>{});
+            }
+            current.badge=badge;
+            let reason,position=0;
+            const report = (index,ms,detail={}) => {
+                if(session!==current) return;
+                position=index+1;
+                const prefix=position+'/'+scenario.steps.length+' '+scenario.steps[index].action;
+                if(ms!==undefined) trace(prefix+' ok '+ms+' ms');
+                else {
+                    if(reason!==detail.reason) trace(prefix+' '+detail.reason+' pageMatch='+detail.pageMatch);
+                    reason=detail.reason;
+                    const action={click:'Нажатие',fill:'Ввод',toggle:'Переключатель',select:'Выбор',wait:'Проверка',manual:'Пауза'};
+                    badge('Шаг '+position+' из '+scenario.steps.length+' · '+action[scenario.steps[index].action]+' · '+detail.message+' · '+(detail.elapsed/1000).toFixed(1)+' с');
+                }
+                send('progress',{index,ms,...detail});
+            };
+            const manual = message => new Promise(resolve=>{
+                if(session!==current) {resolve();return;}
+                trace(position+' '+(message?'timeout':'pause'));
+                badge('Шаг '+position+' · Ожидаю продолжения в мастере');
+                send('manual',{message,logging});
                 current.resume = resolve;
             });
-            play(client,origin,scenario,values,current.controller.signal,report,manual)
+            play(client,origin,scenario,values,current.controller.signal,report,manual,manual,()=>pending.size>0)
                 .then(()=>{
                     if (session !== current) return;
+                    trace('finished');
+                    badge('Шаги выполнены · Проверь результат');
+                    current.badge=null;
                     stop();
                     send('done',{verified:scenario.steps.at(-1).action==='wait'});
                 }).catch(error=>{
                     if (session !== current) return;
+                    trace(position+' error');
                     stop();
                     send('error',{message:error.message});
                 });

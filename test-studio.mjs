@@ -34,6 +34,7 @@ const server=createServer((req,res)=>{
         const replay=${req.url==='/' && ++visits>1};
         if(localStorage.getItem('once')) throw Error('Reused browser context');
         if(replay) switcher.checked=true;
+        if(${visits===2}) pwd.disabled=true;
         switcher.onchange=()=>{if(replay) document.title="changed"};
         setTimeout(()=>save.disabled=false,450);
         save.onclick=()=>{
@@ -60,6 +61,49 @@ async function evaluate(client,expression) {
     const result=await client.call('Runtime.evaluate',{expression,returnByValue:true});
     if(result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description || expression);
     return result.result.value;
+}
+async function testRecovery(page) {
+    const button={...step,selector:'#next',kind:'button:button',label:'Далее',timeout:4500};
+    const done={...step,action:'wait',selector:'#result',kind:'b:',label:'Готово',timeout:4000};
+    const runSteps=(steps,report=()=>{},recover)=>play(page,fixture,{steps},{FIELD:'test'},
+        new AbortController().signal,report,()=>{},recover);
+    await evaluate(page,`
+        document.body.innerHTML='<input id="unstable"><button id="next" type="button">Далее</button>';
+        window.fills=0; window.clicks=0;
+        unstable.oninput=()=>{if(++fills===1) setTimeout(()=>unstable.value='',40)};
+        document.querySelector('#next').onclick=()=>{
+            if(++clicks===2) document.body.innerHTML='<b id="result">Готово</b>';
+        };`);
+    const events=[];
+    await runSteps([{...step,action:'fill',selector:'#unstable',label:'',kind:'input:text',field:'FIELD',timeout:1500},
+        button,done],(i,ms,d)=>events.push(d?.reason));
+    assert(events.includes('refill') && events.includes('repeat'));
+    assert.deepEqual(await evaluate(page,'[fills,clicks]'),[2,2]);
+    await evaluate(page,`
+        document.body.innerHTML='<button type="button" id="next">Сохранить</button>';
+        window.clicks=0;
+        document.querySelector('#next').onclick=()=>{clicks++};`);
+    let paused=0;
+    await runSteps([{...button,label:'Сохранить'},{...done,timeout:2800}],()=>{},async message=>{
+        assert.match(message,/Шаг 2/);
+        if(++paused>1) throw Error('Repeated recovery');
+        await evaluate(page,`document.body.innerHTML='<b id="result">Готово</b>'`);
+    });
+    assert.equal(paused,1);
+    assert.equal(await evaluate(page,'clicks'),1);
+    await evaluate(page,`
+        document.body.innerHTML='<h1>Первый</h1><button type="button" id="next">Далее</button>';
+        window.clicks=0;window.early=false;
+        document.querySelector('#next').onclick=()=>{
+            if(++clicks===1) setTimeout(()=>document.querySelector('h1').textContent='Второй',550);
+            else {
+                early=document.querySelector('h1').textContent!=='Второй';
+                document.body.innerHTML='<b id="result">Готово</b>';
+            }
+        };`);
+    await runSteps([button,button,done]);
+    assert.deepEqual(await evaluate(page,'[clicks,early]'),[2,false]);
+    console.log('Повтор «Далее», сброс ввода, однократное сохранение, продолжение и два экрана с одинаковой кнопкой — OK');
 }
 async function test(ui,targets) {
     const exec=expr=>evaluate(ui,expr);
@@ -100,7 +144,7 @@ async function test(ui,targets) {
         await exec("const role=document.querySelector('#steps select');role.value='WIFI_PASSWORD';role.onchange()");
         assert.equal(await exec('steps[0].field'),'WIFI_PASSWORD');
         await exec("role.value='ADMIN_PASSWORD';role.onchange()");
-        await exec("steps[0].delay=50; $('pause').click(); steps.unshift(steps.pop()); $('save').click()");
+        await exec("steps[0].delay=50; steps[0].timeout=800; $('pause').click(); steps.unshift(steps.pop()); $('save').click()");
         await wait(()=>exec("mode==='home'"));
         const raw=await readFile(join(folder,(await readdir(folder))[0]),'utf8');
         assert(!raw.includes('test-secret')&&!raw.includes('wifi-test'));
@@ -110,6 +154,14 @@ async function test(ui,targets) {
         assert(await exec("$('params').firstChild.hidden"));
         await exec("$('same').click(); $('params').querySelector('input').value='new-secret'; $('params').querySelectorAll('input')[1].value='wifi-test'; $('remember').click(); $('play').click()");
         await wait(()=>exec("!$('resume').hidden"));
+        await exec("$('resume').click()");
+        await wait(()=>exec("!$('resume').hidden && $('resume').textContent==='Проверить снова'"));
+        assert(await exec("$('status').textContent.includes('не активен') && $('progress').value===1"));
+        const stalled=(await targets()).find(t=>t.url===fixture+'/');
+        const blocked=await connect(stalled.webSocketDebuggerUrl);
+        assert(await evaluate(blocked,"document.getElementById('router-master-progress').textContent.includes('Шаг 2')"));
+        await evaluate(blocked,'pwd.disabled=false');
+        blocked.close();
         await exec("$('resume').click()");
         await wait(()=>exec("$('status').textContent.includes('проверка пройдена')"));
         assert.equal(await exec("$('timing').children.length"),8);
@@ -138,6 +190,7 @@ async function test(ui,targets) {
         await wait(()=>evaluate(page,"pwd.value==='manual-test'"));
         await exec("$('forgetManual').click()");
         await wait(()=>exec("$('manualPanel').hidden"));
+        await testRecovery(page);
         console.log('Адаптеры, MAC, ручной вход, DPAPI и восстановление параметров — OK');
         console.log('Chrome: смена шлюза, запись, раздельные и общие пароли, подтверждение и отмена удаления — OK');
     } catch(e) {

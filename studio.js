@@ -193,6 +193,7 @@ function home() {
     show('forget',false);
     show('shared',false);
     $('timing').replaceChildren();
+    show('progress',false);
     screen('home');
     status('Проверь адрес шлюза и выбери сценарий для подключённой модели.');
     const s=selected();
@@ -333,7 +334,10 @@ $('play').onclick=()=>{
     if($('same').checked) values.ADMIN_PASSWORD=values.WIFI_PASSWORD;
     index=undefined;
     elapsed=0;
-    $('timing').replaceChildren();
+    $('timing').replaceChildren(...selected().steps.map((s,i)=>element('p',(i+1)+'. '+describe(s))));
+    $('progress').max=selected().steps.length;
+    $('progress').value=0;
+    show('progress',true);
     screen('play');
     status('Открываем страницу роутера…');
     show('forget',$('remember').checked);
@@ -422,18 +426,32 @@ function receive(m) {
             render();
             status('● Запись · шаг '+steps.length+' · '+describe(m.step));
             break;
-        case 'progress':
+        case 'progress': {
             index=m.index;
-            status('Шаг '+(index+1)+' из '+selected().steps.length+' · '+describe(selected().steps[index]));
+            const step=selected().steps[index];
+            const title=(index+1)+'. '+describe(step)+(step.field?' · '+(fields[step.field]||step.field):'');
+            const row=$('timing').children[index];
             if(m.ms!==undefined) {
                 elapsed+=m.ms;
-                $('timing').append(element('p',(index+1)+'. '+describe(selected().steps[index])+' — '+m.ms+' мс'));
+                row.textContent='✓ '+title+' — '+m.ms+' мс';
+                row.className='complete';
+                $('progress').value=index+1;
+            } else {
+                const detail=m.message+' · '+(m.elapsed/1000).toFixed(1)+' с';
+                status('Шаг '+(index+1)+' из '+selected().steps.length+' · '+describe(step)+'\n'+detail);
+                row.textContent=title+' — '+detail;
+                row.className='active';
+                $('timing').scrollTop=row.offsetTop-$('timing').offsetTop-65;
             }
             break;
+        }
         case 'manual':
-            status('Выполни ручное действие или переподключись к Wi-Fi, затем нажми «Продолжить».');
+            status(m.message?m.message+' Проверь страницу, затем нажми «Проверить снова».'+
+                (m.logging?' Журнал в %LOCALAPPDATA%\\RouterMaster\\last-run.log':''):
+                'Выполни ручное действие или переподключись к Wi-Fi, затем нажми «Продолжить».',m.message?'error':'');
+            $('resume').textContent=m.message?'Проверить снова':'Продолжить';
             show('resume',true);
-            show('reopen',true);
+            show('reopen',!m.message);
             break;
         case 'done':
             screen('home');

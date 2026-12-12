@@ -35,6 +35,12 @@ dialog::backdrop{background:#102b4666}
 .adapter svg{stroke:none;fill:currentColor;width:26px;height:26px}.brand{display:flex;align-items:center;gap:7px;margin-left:auto;color:#205883}
 #manualPanel{background:#fff;border-radius:10px;padding:12px;margin-bottom:12px}
 #manualOpen{margin-left:auto}
+#timing{max-height:260px;overflow:auto;margin-top:12px}
+#timing p{border-radius:6px;padding:6px 10px;margin:2px 0}
+#timing .active{background:#e0edf9;color:#102b46;font-weight:600}
+#timing .complete{color:#00695b;background:#edf9f6}
+#progress{width:100%;accent-color:#007969}
+#memory{margin-bottom:10px}
 </style>
 <header><div><svg viewBox="0 0 32 32"><path d="M5 19V6M27 19V6M3 19H29V27H3ZM8 23h1m4 0h1M11 10Q16 5 21 10M14 13Q16 11 18 13"/></svg>
 <strong>Мастер роутеров</strong><label for="ip">Шлюз · HTTP</label><input id="ip" autocomplete="off">
@@ -84,6 +90,7 @@ dialog::backdrop{background:#102b4666}
 <div class="row" id="memory"><label><input id="remember" type="checkbox"> Запомнить параметры этого сценария на ПК</label><button id="forget">Забыть параметры</button></div>
 <div class="row"><button class="primary" id="play">Запустить настройку</button><button id="edit">Изменить шаги</button><button id="resume" hidden>Продолжить</button><button id="cancel" hidden>Остановить</button></div>
 <button id="reopen" hidden>Открыть шлюз заново и продолжить</button>
+<progress id="progress" hidden></progress>
 <div id="timing"></div>
 </section>
 <section id="tenda" hidden><h2>Встроенные сценарии Tenda</h2>

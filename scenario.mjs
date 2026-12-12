@@ -1,5 +1,15 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
+// Older Cudy recordings share the same URL and password selector on two different forms.
+export function authMode({steps}) {
+    const [field,button]=steps;
+    if(field?.action!=='fill'||field.selector!=='#luci_password2'||button?.action!=='click'||
+        button.page!==field.page||!button.kind.startsWith('button:')) return null;
+    if(button.label==='Подтвердить') return 'create';
+    if(button.label==='Войти') return 'login';
+    return null;
+}
+
 // Runs in Chrome. Keep this function self-contained for CDP serialization.
 export function pageAction(origin, step, value, options={}) {
     if (location.origin !== origin || window !== top) return step?{reason:'origin'}:false;
@@ -91,13 +101,30 @@ export function pageAction(origin, step, value, options={}) {
     let matches = [...document.querySelectorAll(step.selector)].filter(el=>visible(el) ||
         (step.action==='toggle' || step.state!==undefined) && [...(el.labels||[])].some(visible));
     const label=normalize(step.label);
+    let authButtons;
+    if(options.auth && location.pathname.startsWith('/cgi-bin/luci')) {
+        const fields=[...document.querySelectorAll('#luci_password2')].filter(visible);
+        if(fields.length===1) {
+            const field=fields[0];
+            const container=field.closest('form')||field.closest('#cbi-modal-auth,.modal-content,[role=dialog]');
+            const buttons=container?[...container.querySelectorAll('button')].filter(visible):[];
+            const create=buttons.filter(b=>caption(b)==='Подтвердить');
+            const login=buttons.filter(b=>caption(b)==='Войти');
+            const createTitle=/создать пароль администратора/i.test(caption(field.closest('.modal-content,#cbi-modal-auth,[role=dialog]')||container||document.body));
+            if(options.auth==='login' && (createTitle||create.length) && !login.length) return result('needsCreate');
+            if(options.auth==='create' && login.length && !create.length && !createTitle) return result('needsLogin');
+            if(step.action==='click') authButtons=options.auth==='create'?create:login;
+        }
+    }
     const sameKind=el=>kind(el)===step.kind || (step.action==='fill' && /PASSWORD/.test(step.field) &&
-        /^input:(password|text)$/.test(step.kind) && /^input:(password|text)$/.test(kind(el)));
+        /^input:(password|text)$/.test(step.kind) && /^input:(password|text)$/.test(kind(el))) ||
+        (authButtons?.includes(el) && ['submit','button'].includes(el.type));
     const sameTarget=el=>sameKind(el)&&(!label||caption(el)===label);
     // LuCI can rearrange its menus. Keep form buttons scoped to the original container.
     if(step.action==='click' && label && matches.length<=1 && !matches.some(sameTarget)) {
         let candidates=[];
-        if(step.kind.startsWith('a:')) candidates=[...document.querySelectorAll('a')];
+        if(authButtons?.length) candidates=authButtons;
+        else if(step.kind.startsWith('a:')) candidates=[...document.querySelectorAll('a')];
         else if(/^(далее|next)$/i.test(label)) candidates=controls;
         else if(step.kind.startsWith('button:') && /^#[\w-]+>/.test(step.selector)) {
             const scope=step.selector.split('>')[0];
@@ -190,6 +217,8 @@ export function validate(scenario) {
 }
 
 const reasons={
+    needsCreate:'Роутер предлагает создать пароль, а сценарий ожидает вход',
+    needsLogin:'Роутер запрашивает вход, а сценарий ожидает создание пароля',
     caption:'Нашёл элемент по подписи',
     origin:'Ожидаю страницу шлюза', page:'Открыта другая страница', loading:'Страница загружается',
     moving:'Экран меняется', unchanged:'Ожидаю смену экрана', busy:'На странице индикатор загрузки',
@@ -201,10 +230,12 @@ const reasons={
 };
 
 export async function play(client, origin, scenario, values, signal, report, manual, recover, requestsPending=()=>false) {
+    const auth=authMode(scenario);
     const pause=ms=>sleep(ms,undefined,{signal});
     async function inspect(step,options) {
         signal.throwIfAborted();
-        const value=step.action==='fill'?values[step.field]:null;
+        if(auth && (step===scenario.steps[0]||step===scenario.steps[1])) options.auth=auth;
+        const value=step.action==='fill'&&(!options.probe||options.verify)?values[step.field]:null;
         const expression='('+pageAction+')(...'+JSON.stringify([origin,step,value,options])+')';
         let response;
         try { response=await client.call('Runtime.evaluate',{expression,returnByValue:true}); }
@@ -244,10 +275,21 @@ export async function play(client, origin, scenario, values, signal, report, man
         const after=previous && step.action==='click' && previous.step.selector===step.selector &&
             previous.step.label===step.label ? previous.screen : undefined;
         let end=Date.now()+step.timeout, stable, verify=false, refilled=false, completed, appliedScreen;
+        let mismatch, mismatchSince;
         while(!completed) {
             signal.throwIfAborted();
             const target=verify&&step.action==='toggle'?{...step,action:'wait'}:step;
             let info=await inspect(target,{probe:true,after,verify});
+            if(info.reason==='needsCreate'||info.reason==='needsLogin') {
+                if(mismatch!==info.reason) {
+                    mismatch=info.reason;
+                    mismatchSince=Date.now();
+                } else if(Date.now()-mismatchSince>=600) {
+                    const error=Error(reasons[mismatch]+'. Проверь выбор сценария.');
+                    error.requiredMode=mismatch==='needsCreate'?'create':'login';
+                    throw error;
+                }
+            } else mismatch=null;
             if(verify && step.action!=='toggle' && ['missing','page'].includes(info.reason) &&
                 info.screen!==appliedScreen && scenario.steps[index+1] && scenario.steps[index+1].action!=='manual') {
                 const next=await inspect(scenario.steps[index+1],{probe:true});

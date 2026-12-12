@@ -4,7 +4,7 @@ import { writeFile, readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { validate } from './scenario.mjs';
 
-export const version='1.7.0';
+export const version='1.7.1';
 export const disk='https://disk.yandex.ru/d/zhfI23icB0P3lQ';
 export const repository='artem1728000-crypto/router-master-windows';
 const repo='router-master-scenarios';

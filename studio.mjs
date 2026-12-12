@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, writeFile, rename, rm, open as openFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +9,7 @@ import { existsSync, appendFileSync, writeFileSync } from 'node:fs';
 import { synchronize, markDeletion, update, version, repository, protect } from './cloud.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { connect, findChrome, until, validGateway, vendorFor } from './chrome.mjs';
-import { pageAction, play, validate } from './scenario.mjs';
+import { authMode, pageAction, play, validate } from './scenario.mjs';
 
 const dashboard = new URL('./studio.html',import.meta.url).href;
 const library = new Map();
@@ -148,19 +148,23 @@ async function save(folder, id, data) {
 }
 
 const maxBackup=8*1024*1024;
+const scenarioKey=s=>createHash('sha256').update(JSON.stringify(s)).digest('hex').slice(0,16);
 export async function exportBackup(scenarios,log) {
     const entries=Array.from(scenarios,validate);
     // Only allow the recorder's diagnostic vocabulary, never arbitrary local log lines.
     const events=[];
     try {
         const text=log?await readFile(log,'utf8'):'';
-        const event=/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z (?:finished|stopped|\d+ (?:error|pause|timeout)|\d+\/\d+ (?:click|fill|wait|toggle|select|manual) (?:ok \d+ ms|(?:origin|page|loading|moving|unchanged|busy|ambiguous|missing|different|state|disabled|reset|covered|option|ready|delay|verify|repeat|refill|check|manual|caption) pageMatch=(?:true|false|null)))$/;
+        const event=/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z (?:finished|stopped|\d+ (?:error|pause|timeout)|\d+\/\d+ (?:click|fill|wait|toggle|select|manual) (?:ok \d+ ms|(?:origin|page|loading|moving|unchanged|busy|ambiguous|missing|different|state|disabled|reset|covered|option|ready|delay|verify|repeat|refill|check|manual|caption|needsCreate|needsLogin) pageMatch=(?:true|false|null)))$/;
         for(const line of text.split(/\r?\n/)) {
-            if(event.test(line)||/^Router Master \d+\.\d+\.\d+ · [\dT:Z.-]+$/.test(line)) events.push(line);
+            if(event.test(line)||/^Router Master \d+\.\d+\.\d+ · [\dT:Z.-]+$/.test(line)||
+                /^[\dT:Z.-]+ scenario [a-f0-9]{16} (login|create|other)$/.test(line)) events.push(line);
         }
     } catch(e) {if(e.code!=='ENOENT') throw e;}
     if(!entries.length&&!events.length) throw Error('Нет сохранённых сценариев или журнала для выгрузки.');
     const backup={format:'RouterMaster',schema:1,version,created:new Date().toISOString(),scenarios:entries,events};
+    const run=events.find(line=>line.includes(' scenario '));
+    if(run) backup.lastRunScenario=entries.find(s=>scenarioKey(s)===run.split(' ')[2])?.name??null;
     const text=JSON.stringify(backup,null,2);
     if(Buffer.byteLength(text)>maxBackup||entries.length>500) throw Error('Копия слишком большая. Выгрузи один сценарий.');
     return text;
@@ -269,7 +273,7 @@ export async function run({folder,fixture,ready,gateways}={}) {
             messages.push({type,...data});
             if (['manual','error','done'].includes(type)) ui.call('Page.bringToFront').catch(()=>{});
         }
-        const list = () => [...library].map(([id,s])=>({id,...s}));
+        const list = () => [...library].map(([id,s])=>({id,...s,auth:authMode(s)}));
         let adapters=[],scan;
         async function refresh(auto=false) {
             try {
@@ -422,6 +426,8 @@ export async function run({folder,fixture,ready,gateways}={}) {
                 catch {logging=false;}
             };
             current.trace=trace;
+            const auth=authMode(scenario);
+            trace('scenario '+scenarioKey(scenario)+' '+(auth||'other'));
             function badge(text) {
                 const expression='('+function display(host,message) {
                     if(location.origin!==host||!document.documentElement) return;
@@ -447,7 +453,8 @@ export async function run({folder,fixture,ready,gateways}={}) {
                     if(reason!==detail.reason) trace(prefix+' '+detail.reason+' pageMatch='+detail.pageMatch);
                     reason=detail.reason;
                     const action={click:'Нажатие',fill:'Ввод',toggle:'Переключатель',select:'Выбор',wait:'Проверка',manual:'Пауза'};
-                    badge('Шаг '+position+' из '+scenario.steps.length+' · '+action[scenario.steps[index].action]+' · '+detail.message+' · '+(detail.elapsed/1000).toFixed(1)+' с');
+                    const label=auth&&index===1?(auth==='login'?'Войти':'Подтвердить'):action[scenario.steps[index].action];
+                    badge('Шаг '+position+' из '+scenario.steps.length+' · '+label+' · '+detail.message+' · '+(detail.elapsed/1000).toFixed(1)+' с');
                 }
                 send('progress',{index,ms,...detail});
             };
@@ -470,7 +477,9 @@ export async function run({folder,fixture,ready,gateways}={}) {
                     if (session !== current) return;
                     trace(position+' error');
                     stop();
-                    send('error',{message:error.message});
+                    const alternatives=error.requiredMode?list().filter(s=>s.auth===error.requiredMode &&
+                        JSON.stringify(s.steps.slice(3))===JSON.stringify(scenario.steps.slice(3))):[];
+                    send('error',{message:error.message,suggestion:alternatives.length===1?alternatives[0].id:null});
                 });
         }
         while (!closed) {

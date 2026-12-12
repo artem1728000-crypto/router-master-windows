@@ -9,7 +9,7 @@ import {connect,vendorFor} from './chrome.mjs';
 assert.equal(vendorFor('D4:9C:53:01:02:03'),'Netcraze');
 assert.equal(vendorFor('00:0C:42:AB:CD:EF'),'MikroTik');
 assert.equal(vendorFor('02:0C:42:AB:CD:EF'),'');
-import {validate,play,pageAction} from './scenario.mjs';
+import {authMode,validate,play,pageAction} from './scenario.mjs';
 import {version} from './cloud.mjs';
 
 const step={action:'click',page:47,kind:'button:submit',selector:'#save',label:'OK',delay:0,timeout:150};
@@ -141,6 +141,27 @@ async function testMenus(page) {
         await evaluate(page,"document.querySelector('nav').lastElementChild.remove()");
     }
     console.log('Проверка меню LuCI, смены типа пароля и неоднозначных ссылок — OK',samples.length);
+    const authSteps=(mode,label)=>{
+        const sample=samples.find(s=>authMode(s)===mode);
+        return sample?sample.steps.slice(0,2):[
+            {...step,action:'fill',field:'ADMIN_PASSWORD',selector:'#luci_password2',kind:'input:password',label:'',page:oldLink.page},
+            {...step,selector:'#missing',label,page:oldLink.page}];
+    };
+    const create=authSteps('create','Подтвердить');
+    const login=authSteps('login','Войти');
+    const attempt=steps=>play(page,fixture,{steps:steps.map(s=>({...s,timeout:2000}))},
+        {ADMIN_PASSWORD:'demoPass'},new AbortController().signal,()=>{});
+    for(const [label,correct,wrong,mode] of [['Подтвердить',create,login,'create'],['Войти',login,create,'login']]) {
+        await evaluate(page,`window.pressed=[]; document.body.innerHTML='<form><input id="luci_password2" type="password"><button id="changed" type="button" disabled>${label}</button></form><button>${label}</button>';
+            luci_password2.oninput=()=>setTimeout(()=>changed.disabled=false,180);
+            window.clicked=''; changed.onclick=()=>window.clicked='correct';`);
+        await assert.rejects(attempt(wrong),e=>e.requiredMode===mode);
+        assert.equal(await evaluate(page,"luci_password2.value"),'');
+        await attempt(correct);
+        assert.equal(await evaluate(page,"window.clicked"),'correct');
+        assert.deepEqual(await evaluate(page,"pressed"),[label]);
+    }
+    console.log('Cudy: проверка формы до ввода, смена ID, ожидание активации и единственное нажатие — OK');
 }
 async function test(ui,targets) {
     const exec=expr=>evaluate(ui,expr);
@@ -245,6 +266,7 @@ async function test(ui,targets) {
         await exec("$('saveBackup').click()");
         const output=await wait(async()=> (await readdir(join(folder,'downloads')).catch(()=>[])).find(f=>f.endsWith('.json')));
         const saved=await readFile(join(folder,'downloads',output),'utf8');
+        assert.equal(JSON.parse(saved).lastRunScenario,'Demo');
         assert(!/test-secret|new-secret|wifi-test|sync.config|local-settings/.test(saved));
         assert.deepEqual(JSON.parse(saved).scenarios,[JSON.parse(raw)]);
         assert(JSON.parse(saved).events.at(-1).endsWith('finished'));

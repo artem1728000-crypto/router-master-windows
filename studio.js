@@ -256,6 +256,7 @@ $('forgetManual').onclick=()=>send('forget',{mac:manualMac});
 $('forget').onclick=()=>send('forget',{id});
 const selected = () => items.find(item=>item.id===id);
 function status(text,style='') {
+    show('suggestion',false);
     $('status').textContent=text;
     $('status').className=style;
 }
@@ -313,7 +314,8 @@ function home() {
     status('Проверь адрес шлюза и выбери сценарий для подключённой модели.');
     const s=selected();
     if (!s) return;
-    $('title').textContent=s.name+' · шагов '+s.steps.length;
+    $('title').textContent=s.name+' · шагов '+s.steps.length+
+        (s.auth==='create'?' · Создание пароля':s.auth==='login'?' · Вход с готовым паролем':'');
     const keys=new Set(s.steps.filter(step=>step.action==='fill').map(step=>step.field));
     show('memory',keys.size>0);
     if(keys.size) send('recall',{id});
@@ -623,6 +625,12 @@ function receive(m) {
             if(playing) screen('home');
             else {mode='edit';render();}
             status((playing&&index!==undefined?'Шаг '+(index+1)+'. ':'')+(m.message|| (playing?'Остановлено.':'Запись завершена. Проверь шаги.')),m.type==='error'?'error':'');
+            const candidate=items.find(s=>s.id===m.suggestion);
+            if(playing&&candidate) {
+                $('suggestion').textContent='Выбрать «'+candidate.name+'»';
+                $('suggestion').onclick=()=>{id=candidate.id;home();};
+                show('suggestion',true);
+            }
             break;
         }
     }
